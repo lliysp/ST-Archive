@@ -2177,7 +2177,7 @@ function setArchiveRenderLimit(value) {
             #quote-toolbar select { padding: 0 4px 0 6px; font-size: 10px; }
         }
 
-        .quote-content { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 12px; }
+        .quote-content { flex: 1; overflow-y: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
 
         .quote-group {
             border-left: 2px solid rgba(var(--sa-accent-rgb, 164, 80, 80), 0.35);
@@ -2204,12 +2204,12 @@ function setArchiveRenderLimit(value) {
         .quote-group-count { font-size: 11px; color: #999; font-family: 'Courier New', Courier, monospace; }
         .quote-group-chevron { font-size: 10px; color: var(--sa-accent, #a45050); transition: transform 0.25s; }
         .quote-group.is-open .quote-group-chevron { transform: rotate(180deg); }
-        .quote-group-content { display: none; flex-direction: column; gap: 10px; padding: 12px 0 2px; }
+        .quote-group-content { display: none; flex-direction: column; gap: 8px; padding: 10px 0 2px; }
         .quote-group.is-open .quote-group-content { display: flex; }
 
         .quote-card {
             position: relative;
-            background: #ffffff; padding: 12px 38px 12px 15px;
+            background: #ffffff; padding: 10px 34px 10px 13px;
             border-left: 3px solid var(--sa-accent, #a45050); border-radius: 6px;
             cursor: pointer;
             /* 只过渡真正会变的属性，别用 transition: all 拖累大量卡片的绘制 */
@@ -2218,11 +2218,29 @@ function setArchiveRenderLimit(value) {
         }
         .quote-card:hover { background: var(--sa-paper-deep, #faf8f5); box-shadow: 0 4px 12px rgba(0,0,0,0.06); transform: translateY(-1px); }
         .quote-card .q-text {
-            font-size: 14px; color: var(--sa-ink-strong, #333); line-height: 1.6; white-space: pre-wrap;
-            display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden;
+            font-size: 14px; color: var(--sa-ink-strong, #333); line-height: 1.55; white-space: pre-wrap;
+            /* 手机上 5 行太长，一屏只放得下两条；收到 3 行，全文点书本看详情 */
+            display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
             overflow-wrap: anywhere;
         }
-        .quote-card .q-time { font-size: 11px; color: #999; text-align: right; margin-top: 8px; font-family: monospace; }
+        .quote-card .q-time { font-size: 11px; color: #999; text-align: right; margin-top: 6px; font-family: monospace; }
+        /* 当前聊天卡片底部：查看按钮紧挨日期左侧。
+           酒馆只带 Font Awesome 的 solid 字体，fa-regular 的书本会被拉成实心，
+           所以图标用内联描边 SVG，保证“只有边框”。 */
+        .quote-card .q-foot { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-top: 6px; }
+        .quote-card .q-foot .q-time { margin-top: 0; }
+        #quote-panel .quote-view {
+            appearance: none; -webkit-appearance: none;
+            flex-shrink: 0;
+            width: 18px; height: 18px; padding: 0; border: 0; border-radius: 4px;
+            background: transparent; color: rgba(var(--sa-accent-rgb, 164, 80, 80), 0.55);
+            display: inline-flex; align-items: center; justify-content: center;
+            cursor: pointer; box-shadow: none;
+            transition: color 0.2s, background 0.2s, transform 0.2s;
+        }
+        #quote-panel .quote-view:hover { color: var(--sa-accent, #a45050); background: rgba(var(--sa-accent-rgb, 164, 80, 80), 0.1); }
+        #quote-panel .quote-view:active { transform: scale(0.92); }
+        #quote-panel .quote-view svg { width: 13px; height: 13px; display: block; pointer-events: none; }
         #quote-panel .quote-delete {
             position: absolute; top: 7px; right: 8px;
             width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%;
@@ -3377,6 +3395,19 @@ function setArchiveRenderLimit(value) {
         observePanelSentinel(more, root, () => appendQuoteCardChunk(container, quotes, end, root));
     }
 
+    // 描边书本：只画边框，不填充。24x24 视口，跟随按钮的 currentColor。
+    const QUOTE_VIEW_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 7v14"></path><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"></path></svg>';
+
+    function createQuoteViewButton() {
+        const viewBtn = document.createElement('button');
+        viewBtn.type = 'button';
+        viewBtn.className = 'quote-view';
+        viewBtn.title = '查看详情';
+        viewBtn.setAttribute('aria-label', '查看这条拾遗的详情');
+        viewBtn.innerHTML = QUOTE_VIEW_ICON;
+        return viewBtn;
+    }
+
     function createQuoteCard(quote) {
         const card = document.createElement('div');
         card.className = 'quote-card';
@@ -3385,9 +3416,19 @@ function setArchiveRenderLimit(value) {
         textDiv.className = 'q-text';
         textDiv.textContent = quote.text || '无内容';
 
+        const footDiv = document.createElement('div');
+        footDiv.className = 'q-foot';
+
+        // 当前聊天里点卡片是“跳回楼层”，想原地看全文得再给一个入口；
+        // 详情直接复用「全部聊天」那套 showQuoteDetail 弹窗。
+        if (activeQuoteTab === 'current') {
+            footDiv.appendChild(createQuoteViewButton());
+        }
+
         const timeDiv = document.createElement('div');
         timeDiv.className = 'q-time';
         timeDiv.textContent = quote.time || '';
+        footDiv.appendChild(timeDiv);
 
         const deleteBtn = document.createElement('button');
         deleteBtn.type = 'button';
@@ -3397,7 +3438,7 @@ function setArchiveRenderLimit(value) {
         deleteBtn.textContent = '×';
 
         card.appendChild(textDiv);
-        card.appendChild(timeDiv);
+        card.appendChild(footDiv);
         card.appendChild(deleteBtn);
 
         quoteCardMap.set(card, quote);
@@ -3954,6 +3995,7 @@ function setArchiveRenderLimit(value) {
 
     function handleQuoteListClick(event) {
         const deleteBtn = event.target.closest('.quote-delete');
+        const viewBtn = event.target.closest('.quote-view');
         const card = event.target.closest('.quote-card');
 
         if (deleteBtn) {
@@ -3961,6 +4003,15 @@ function setArchiveRenderLimit(value) {
             event.stopPropagation();
             const quote = card ? quoteCardMap.get(card) : null;
             if (quote) deleteQuote(quote, card);
+            return;
+        }
+
+        // 查看按钮只负责弹详情，不触发卡片的“跳回楼层”
+        if (viewBtn) {
+            event.preventDefault();
+            event.stopPropagation();
+            const quote = card ? quoteCardMap.get(card) : null;
+            if (quote) showQuoteDetail(quote);
             return;
         }
 
