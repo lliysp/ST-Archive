@@ -4,7 +4,7 @@
  *
  * 独立模块，不参与原有拾遗 / 档案馆逻辑：
  *   1. 书签详情弹窗右上角注入「导出」按钮
- *   2. 八套卡片模板（档案馆 / 拍立得 / 信纸 / 小报 / 明信片 / 日记 / 朋友圈 / 晋江评论）
+ *   2. 十套卡片模板（档案馆 / 拍立得 / 信纸 / 小报 / 明信片 / 日记 / 朋友圈 / 晋江评论 / 取餐码 / 歌词本）
  *   3. 微调：字号三档、字体四款、三块配色、占位文案
  *   4. 预览 → 保存为图片
  *
@@ -32,6 +32,7 @@ const DECOR_TEXT = {
     diaryMargin: 'a quiet little page',
     momentsComment: DECOR_COMMENT,
     jinjiangComment: DECOR_COMMENT,
+    ticketNote: '两个小时内饮用，风味更佳~\n如果不满意，请联系我们',
 };
 
 // 拍立得互动栏：设计稿上的装饰数字，不接真实数据
@@ -54,6 +55,9 @@ const TEMPLATE_TEXT_FIELDS = {
     ],
     jinjiang: [
         { key: 'jinjiangComment', label: '评论', def: DECOR_TEXT.jinjiangComment },
+    ],
+    ticket: [
+        { key: 'ticketNote', label: '底部说明', def: DECOR_TEXT.ticketNote, multiline: true },
     ],
 };
 
@@ -840,8 +844,128 @@ function drawGridIcon(ctx, x, y, size, color) {
     ctx.restore();
 }
 
+/** 竖排名字：一列最多 5 个字，最多两列（先右后左）；超过 10 个字用省略号收尾 */
+function drawVerticalName(ctx, str, o) {
+    let chars = Array.from(String(str || '').trim());
+    if (!chars.length) return;
+
+    // 超过 10 个字：保留前 9 个，第 10 个位置放省略号，保证两列各 5 行
+    if (chars.length > 10) {
+        chars = chars.slice(0, 9);
+        chars.push('…');
+    }
+
+    const columns = [];
+    for (let i = 0; i < chars.length; i += 5) columns.push(chars.slice(i, i + 5));
+
+    const gap = Math.max(52, o.size * 1.28);
+    columns.forEach((column, columnIndex) => {
+        const x = o.rightX - columnIndex * gap;
+        column.forEach((ch, row) => {
+            text(ctx, ch, x, o.top + row * o.step + o.size * 0.86, {
+                size: o.size,
+                stack: o.stack,
+                weight: o.weight,
+                color: o.color,
+                tracking: 0,
+                align: 'center',
+            });
+        });
+    });
+}
+
+function hashTextSeed(str) {
+    let hash = 2166136261;
+    for (let i = 0; i < str.length; i++) {
+        hash ^= str.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+    }
+    return hash >>> 0;
+}
+
+function makeRandom(seed) {
+    let state = seed >>> 0;
+    return () => {
+        state = (state + 0x6D2B79F5) >>> 0;
+        let t = Math.imul(state ^ (state >>> 15), 1 | state);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+}
+
+/** 装饰条码：同一串文本每次画出来都一样，不依赖系统随机数 */
+function drawBarcode(ctx, x, y, w, h, seed, color) {
+    const random = makeRandom(hashTextSeed(String(seed || 'archive')));
+    const guard = 4;
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.fillRect(x, y, guard, h);
+    ctx.fillRect(x + w - guard, y, guard, h);
+
+    let cursor = x + guard + 4;
+    const right = x + w - guard - 4;
+    while (cursor < right) {
+        const barWidth = 2 + Math.floor(random() * 4);
+        if (cursor + barWidth > right) break;
+        ctx.fillRect(cursor, y, barWidth, h);
+        cursor += barWidth + 3 + Math.floor(random() * 4);
+    }
+    ctx.restore();
+}
+
+/** 顶部「刷新」圆圈箭头 */
+function drawRefreshIcon(ctx, cx, cy, radius, color, lineWidth) {
+    const start = -Math.PI * 0.62;
+    const end = Math.PI * 0.86;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lineWidth;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, start, end);
+    ctx.stroke();
+
+    const ax = cx + Math.cos(end) * radius;
+    const ay = cy + Math.sin(end) * radius;
+    const tangent = end + Math.PI / 2;
+    const backX = ax - Math.cos(tangent) * radius * 0.52;
+    const backY = ay - Math.sin(tangent) * radius * 0.52;
+    const normalX = Math.cos(tangent + Math.PI / 2);
+    const normalY = Math.sin(tangent + Math.PI / 2);
+    ctx.beginPath();
+    ctx.moveTo(ax, ay);
+    ctx.lineTo(backX + normalX * radius * 0.3, backY + normalY * radius * 0.3);
+    ctx.lineTo(backX - normalX * radius * 0.3, backY - normalY * radius * 0.3);
+    ctx.closePath();
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.restore();
+}
+
+/** 头像上的播放键（装饰）：半透明圆底 + 白色三角，换成暂停/停止样式也只改这里 */
+function drawPlayBadge(ctx, cx, cy, radius, color = '#FFFFFF', scrim = 'rgba(0,0,0,0.28)') {
+    ctx.save();
+    ctx.fillStyle = scrim;
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+    ctx.fill();
+
+    const halfW = radius * 0.66;
+    const halfH = radius * 0.76;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(cx - halfW * 0.55, cy - halfH);
+    ctx.lineTo(cx + halfW, cy);
+    ctx.lineTo(cx - halfW * 0.55, cy + halfH);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+}
+
 // ============================================================
-// 四、八套模板
+// 四、十套模板
 // ============================================================
 
 /**
@@ -2076,6 +2200,375 @@ function drawJinjiang(ctx, d, t, layout) {
     drawMoreDots(ctx, 1040, commentCenter, 4.5, 16, rgba(t.ink, 0.5));
 }
 
+/**
+ * 模板 9 · 取餐码
+ * 奶茶小票：问候 + 大字取餐码 + 对话名 + 杯型 / 糖度勾选 + 备注正文 + 装饰条码。
+ * 设计稿里的红色虚线框只是定位参考，正式卡片不画边框。
+ */
+const TICKET_TOP_LINE = 450;
+const TICKET_BODY_TOP = 470;
+const TICKET_BODY_PAD = 32;
+const TICKET_BOTTOM_H = 250;
+
+function getTicketDateParts(raw) {
+    const source = String(raw || '');
+    const match = source.match(/(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})/);
+    if (!match) return { label: source, compact: '' };
+    const year = match[1];
+    const month = match[2].padStart(2, '0');
+    const day = match[3].padStart(2, '0');
+    return { label: `${year}/${month}/${day}`, compact: `${year}${month}${day}` };
+}
+
+function layoutTicket(ctx, d, maxHeight) {
+    const scale = d.font.scale;
+    const bodyMax = Math.max(120, maxHeight - TICKET_BODY_TOP - TICKET_BODY_PAD - TICKET_BOTTOM_H);
+    const block = fitTextBlockAuto(ctx, `备注：${d.text || ''}`, {
+        width: 940,
+        maxHeight: bodyMax,
+        size: 31 * scale,
+        lineHeight: 1.85,
+        stack: d.font.stack,
+        weight: '400',
+        tracking: 0.6,
+    });
+    const bodyH = block.lines.length * block.lh;
+    const noteBlock = fitTextBlock(ctx, d.decor?.ticketNote || DECOR_TEXT.ticketNote, {
+        width: 560,
+        maxHeight: 78,
+        size: 23 * scale,
+        lineHeight: 1.55,
+        stack: d.font.stack,
+        weight: '400',
+        tracking: 0.3,
+        minScale: 0.8,
+    });
+    const height = Math.max(
+        CARD_H_MIN,
+        Math.min(maxHeight, TICKET_BODY_TOP + bodyH + TICKET_BODY_PAD + TICKET_BOTTOM_H),
+    );
+    return { height, block, bodyH, noteBlock };
+}
+
+function drawTicket(ctx, d, t, layout) {
+    const height = layout.height;
+    const scale = d.font.scale;
+
+    ctx.fillStyle = t.paper;
+    ctx.fillRect(0, 0, CARD_W, height);
+
+    // 左上角问候
+    const greet = `hi,${d.user}~`;
+    const greetSize = fitSingleLine(ctx, greet, {
+        size: 30 * Math.min(1, scale + 0.04),
+        width: 330,
+        stack: d.font.stack,
+        weight: '600',
+        tracking: 1.2,
+        minSize: 18,
+    });
+    text(ctx, greet, 60, 78, {
+        size: greetSize,
+        stack: d.font.stack,
+        weight: '600',
+        color: rgba(t.ink, 0.9),
+        tracking: 1.2,
+    });
+
+    // 右侧竖排角色名：一列 5 个字，超过 5 个换到左边一列
+    drawVerticalName(ctx, d.char, {
+        rightX: 1010,
+        top: 92,
+        size: 42 * scale,
+        step: Math.min(56, 54 * scale),
+        stack: d.font.stack,
+        weight: '500',
+        color: rgba(t.ink, 0.82),
+    });
+
+    // 取餐码：标签和号码作为一个整体居中
+    const label = '取餐码：';
+    const code = d.mesid ? `#${d.mesid}` : '#—';
+    const labelSize = 34 * scale;
+    const codeSize = 108 * Math.min(1, scale + 0.05);
+    setFont(ctx, labelSize, d.font.stack, '600');
+    const labelWidth = measureTracked(ctx, label, 2);
+    setFont(ctx, codeSize, d.font.stack, '700');
+    const codeWidth = measureTracked(ctx, code, 1);
+    const codeGap = 26;
+    const codeGroupX = CARD_W / 2 - (labelWidth + codeGap + codeWidth) / 2;
+
+    text(ctx, label, codeGroupX, 198, {
+        size: labelSize,
+        stack: d.font.stack,
+        weight: '600',
+        color: t.accent,
+        tracking: 2,
+    });
+    text(ctx, code, codeGroupX + labelWidth + codeGap, 208, {
+        size: codeSize,
+        stack: d.font.stack,
+        weight: '700',
+        color: t.ink,
+        tracking: 1,
+    });
+
+    // 对话名
+    const title = d.chatName || d.char || '未命名';
+    const titleSize = fitSingleLine(ctx, title, {
+        size: 58 * Math.min(1, scale + 0.05),
+        width: 700,
+        stack: d.font.stack,
+        weight: '700',
+        tracking: 3,
+        minSize: 28,
+    });
+    text(ctx, title, CARD_W / 2, 334, {
+        size: titleSize,
+        stack: d.font.stack,
+        weight: '700',
+        color: t.ink,
+        tracking: 3,
+        align: 'center',
+    });
+
+    // 杯型 / 糖度勾选（勾选状态是设计稿固定的装饰）
+    const drawCheckRow = (items, selected, centerY) => {
+        const box = 20;
+        const gap = 10;
+        const itemGap = 28;
+        const labelSize = 23 * scale;
+        setFont(ctx, labelSize, d.font.stack, '500');
+        const widths = items.map(item => measureTracked(ctx, item, 0.5));
+        const total = widths.reduce((sum, width) => sum + box + gap + width, 0)
+            + itemGap * (items.length - 1);
+        let x = CARD_W / 2 - total / 2;
+
+        items.forEach((label, index) => {
+            ctx.save();
+            ctx.strokeStyle = rgba(t.ink, 0.85);
+            ctx.lineWidth = 2;
+            ctx.strokeRect(x, centerY - box / 2, box, box);
+            if (index === selected) {
+                ctx.fillStyle = t.accent;
+                ctx.fillRect(x + 4, centerY - box / 2 + 4, box - 8, box - 8);
+            }
+            ctx.restore();
+            text(ctx, label, x + box + gap, centerY + 8, {
+                size: labelSize,
+                stack: d.font.stack,
+                weight: '500',
+                color: rgba(t.ink, 0.85),
+                tracking: 0.5,
+            });
+            x += box + gap + widths[index] + itemGap;
+        });
+    };
+    drawCheckRow(['大杯', '中杯', '小杯'], 1, 380);
+    drawCheckRow(['全糖', '七分糖', '五分糖', '三分糖', '无糖'], 1, 420);
+
+    // 分隔线
+    ctx.save();
+    ctx.strokeStyle = rgba(t.ink, 0.16);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(40, TICKET_TOP_LINE + 0.5);
+    ctx.lineTo(CARD_W - 40, TICKET_TOP_LINE + 0.5);
+    ctx.stroke();
+    ctx.restore();
+
+    // 备注正文（红色虚线框只是定位参考，不画）；始终顶到正文区上沿
+    const baseY = height - TICKET_BOTTOM_H;
+    drawTextBlock(ctx, layout.block, 70, TICKET_BODY_TOP, {
+        stack: d.font.stack,
+        weight: '400',
+        color: rgba(t.ink, 0.92),
+        tracking: 0.6,
+    });
+
+    // 底部分隔线
+    ctx.save();
+    ctx.strokeStyle = rgba(t.ink, 0.16);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, baseY + 0.5);
+    ctx.lineTo(CARD_W, baseY + 0.5);
+    ctx.stroke();
+    ctx.restore();
+
+    text(ctx, '自取 1/1', 60, height - 198, {
+        size: 28 * scale,
+        stack: d.font.stack,
+        weight: '600',
+        color: t.ink,
+        tracking: 1,
+    });
+
+    const dateParts = getTicketDateParts(d.time);
+    const dateText = `日期：${String(d.time || '').trim() || '—'}`;
+    const dateSize = fitSingleLine(ctx, dateText, {
+        size: 24 * scale,
+        width: 560,
+        stack: d.font.stack,
+        weight: '400',
+        tracking: 0.5,
+        minSize: 14,
+    });
+    text(ctx, dateText, 60, height - 156, {
+        size: dateSize,
+        stack: d.font.stack,
+        weight: '400',
+        color: rgba(t.ink, 0.8),
+        tracking: 0.5,
+    });
+
+    drawTextBlock(ctx, layout.noteBlock, 60, height - 128, {
+        stack: d.font.stack,
+        weight: '400',
+        color: rgba(t.ink, 0.55),
+        tracking: 0.3,
+    });
+
+    // 装饰条码
+    drawBarcode(ctx, 700, height - 222, 320, 100, `${dateParts.compact}-${d.mesid || 0}`, t.ink);
+    text(ctx, `archive:${dateParts.compact || '00000000'}-${d.mesid || 0}`, 860, height - 92, {
+        size: 15 * scale,
+        stack: MONO_STACK,
+        color: rgba(t.ink, 0.55),
+        tracking: 0.3,
+        align: 'center',
+    });
+}
+
+/**
+ * 模板 10 · 歌词本
+ * 青绿歌词页：时间戳 + 摘录于 #楼层 + 正文 + 头像 / 对话名 / ——角色。
+ */
+const DYN_BODY_TOP = 216;
+const DYN_BODY_PAD = 40;
+const DYN_FOOT_H = 260;
+
+function layoutDynamic(ctx, d, maxHeight) {
+    const scale = d.font.scale;
+    const bodyMax = Math.max(140, maxHeight - DYN_BODY_TOP - DYN_BODY_PAD - DYN_FOOT_H);
+    const block = fitTextBlockAuto(ctx, d.text, {
+        width: 880,
+        maxHeight: bodyMax,
+        size: 34 * scale,
+        lineHeight: 1.9,
+        stack: d.font.stack,
+        weight: '400',
+        tracking: 0.4,
+    });
+    const bodyH = block.lines.length * block.lh;
+    const height = Math.max(
+        CARD_H_MIN,
+        Math.min(maxHeight, DYN_BODY_TOP + bodyH + DYN_BODY_PAD + DYN_FOOT_H),
+    );
+    return { height, block, bodyH };
+}
+
+function drawDynamic(ctx, d, t, layout) {
+    const height = layout.height;
+    const scale = d.font.scale;
+
+    ctx.fillStyle = t.paper;
+    ctx.fillRect(0, 0, CARD_W, height);
+
+    // 顶部：时间戳 + 摘录于 #楼层
+    const stamp = [d.time, d.mesid ? `摘录于 #${d.mesid}` : ''].filter(Boolean).join('  ');
+    const stampSize = fitSingleLine(ctx, stamp, {
+        size: 26 * scale,
+        width: 760,
+        stack: MONO_STACK,
+        weight: '400',
+        tracking: 0.6,
+        minSize: 16,
+    });
+    text(ctx, stamp, 60, 98, {
+        size: stampSize,
+        stack: MONO_STACK,
+        color: rgba(t.ink, 0.78),
+        tracking: 0.6,
+    });
+
+    // 刷新 + 竖排三点
+    drawRefreshIcon(ctx, 900, 90, 17, rgba(t.ink, 0.82), 2.6);
+    ctx.save();
+    ctx.fillStyle = rgba(t.ink, 0.82);
+    [72, 92, 112].forEach(y => {
+        ctx.beginPath();
+        ctx.arc(1012, y, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+    });
+    ctx.restore();
+
+    // 正文直接写在底色上，不画外框
+    drawTextBlock(ctx, layout.block, 100, DYN_BODY_TOP, {
+        stack: d.font.stack,
+        weight: '400',
+        color: t.ink,
+        tracking: 0.4,
+    });
+
+    // 底部：分隔线 + 头像 + 对话名 + ——角色
+    const footTop = height - DYN_FOOT_H;
+    ctx.save();
+    ctx.strokeStyle = rgba(t.ink, 0.38);
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(0, footTop + 0.5);
+    ctx.lineTo(CARD_W, footTop + 0.5);
+    ctx.stroke();
+    ctx.restore();
+
+    const avatarSize = 96;
+    const avatarX = 60;
+    const avatarY = footTop + 48;
+    if (!drawImageCover(ctx, d.avatar, avatarX, avatarY, avatarSize, avatarSize, 10)) {
+        drawAvatarFallback(ctx, avatarX, avatarY, avatarSize, avatarSize, 10, d.char, t);
+    }
+    drawPlayBadge(ctx, avatarX + avatarSize / 2, avatarY + avatarSize / 2, 24);
+
+    const name = d.chatName || d.char || '未命名聊天';
+    const nameSize = fitSingleLine(ctx, name, {
+        size: 42 * scale,
+        width: 380,
+        stack: d.font.stack,
+        weight: '600',
+        tracking: 1,
+        minSize: 22,
+    });
+    const nameBaseline = footTop + 112;
+    text(ctx, name, avatarX + avatarSize + 28, nameBaseline, {
+        size: nameSize,
+        stack: d.font.stack,
+        weight: '600',
+        color: t.ink,
+        tracking: 1,
+    });
+
+    setFont(ctx, nameSize, d.font.stack, '600');
+    const nameWidth = measureTracked(ctx, name, 1);
+    const dashX = avatarX + avatarSize + 28 + nameWidth + 40;
+    const dashText = `——${d.char || ''}`;
+    const dashSize = fitSingleLine(ctx, dashText, {
+        size: 36 * scale,
+        width: Math.max(60, CARD_W - 60 - dashX),
+        stack: d.font.stack,
+        weight: '400',
+        tracking: 0.8,
+        minSize: 20,
+    });
+    text(ctx, dashText, dashX, nameBaseline, {
+        size: dashSize,
+        stack: d.font.stack,
+        weight: '400',
+        color: rgba(t.ink, 0.72),
+        tracking: 0.8,
+    });
+}
+
 const TEMPLATES = [
     {
         id: 'archive',
@@ -2140,6 +2633,22 @@ const TEMPLATES = [
         defaults: { paper: '#FFFFFF', ink: '#3A3A3A', accent: '#5BA58F' },
         layout: layoutJinjiang,
         draw: drawJinjiang,
+    },
+    {
+        id: 'ticket',
+        name: '取餐码',
+        desc: '奶茶小票 · 杯型糖度',
+        defaults: { paper: '#F7F1E6', ink: '#2F2A26', accent: '#C0453B' },
+        layout: layoutTicket,
+        draw: drawTicket,
+    },
+    {
+        id: 'dynamic',
+        name: '歌词本',
+        desc: '青绿歌词页 · 时间戳',
+        defaults: { paper: '#0D7C8B', ink: '#F3FAFA', accent: '#9CE0E4' },
+        layout: layoutDynamic,
+        draw: drawDynamic,
     },
 ];
 
