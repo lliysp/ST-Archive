@@ -2803,7 +2803,7 @@ function drawNovel(ctx, d, t, layout) {
             align: 'center',
         });
     } else {
-        drawTextBlock(ctx, layout.block, 70, NOVEL_BODY_TOP, {
+        drawTextBlock(ctx, layout.block, 100, NOVEL_BODY_TOP, {
             stack: d.font.stack,
             weight: '400',
             color: t.ink,
