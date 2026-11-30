@@ -4,7 +4,7 @@
  *
  * 独立模块，不参与原有拾遗 / 档案馆逻辑：
  *   1. 书签详情弹窗右上角注入「导出」按钮
- *   2. 十套卡片模板（档案馆 / 拍立得 / 信纸 / 小报 / 明信片 / 日记 / 朋友圈 / 晋江评论 / 取餐码 / 歌词本）
+ *   2. 十二套卡片模板（档案馆 / 拍立得 / 信纸 / 小报 / 明信片 / 日记 / 朋友圈 / 晋江评论 / 取餐码 / 歌词本 / 小说阅读 / 晋江文案）
  *   3. 微调：字号三档、字体四款、三块配色、占位文案
  *   4. 预览 → 保存为图片
  *
@@ -32,6 +32,7 @@ const DECOR_TEXT = {
     diaryMargin: 'a quiet little page',
     momentsComment: DECOR_COMMENT,
     jinjiangComment: DECOR_COMMENT,
+    jjblurbType: '原创-纯爱-架空历史-仙侠-主受',
     ticketNote: '两个小时内饮用，风味更佳~\n如果不满意，请联系我们',
 };
 
@@ -55,6 +56,9 @@ const TEMPLATE_TEXT_FIELDS = {
     ],
     jinjiang: [
         { key: 'jinjiangComment', label: '评论', def: DECOR_TEXT.jinjiangComment },
+    ],
+    jjblurb: [
+        { key: 'jjblurbType', label: '类型', def: DECOR_TEXT.jjblurbType },
     ],
     ticket: [
         { key: 'ticketNote', label: '底部说明', def: DECOR_TEXT.ticketNote, multiline: true },
@@ -559,6 +563,117 @@ function drawStar(ctx, cx, cy, radius, color, lineWidth) {
     }
     ctx.closePath();
     ctx.stroke();
+    ctx.restore();
+}
+
+/** 实心五角星：收藏数左侧用，颜色跟随强调色 */
+function drawStarFilled(ctx, cx, cy, radius, color) {
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+        const angle = -Math.PI / 2 + (i * Math.PI) / 5;
+        const r = i % 2 === 0 ? radius : radius * 0.44;
+        const x = cx + Math.cos(angle) * r;
+        const y = cy + Math.sin(angle) * r;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+}
+
+/** 空心点赞：霸王票左侧用 */
+function drawThumbOutline(ctx, cx, cy, size, color, lineWidth) {
+    // 按 24×24 标准 thumbs-up 轮廓描边，小尺寸下也能看出是「赞」
+    const k = size / 24;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(k, k);
+    ctx.translate(-11.35, -12);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lineWidth / k;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+
+    // 手掌 + 竖起的大拇指
+    ctx.beginPath();
+    ctx.moveTo(21, 9);
+    ctx.lineTo(14.41, 9);
+    ctx.lineTo(15.35, 4.94);
+    ctx.lineTo(15.38, 4.66);
+    ctx.bezierCurveTo(15.38, 4.40, 15.27, 4.16, 15.09, 3.98);
+    ctx.lineTo(14.17, 3);
+    ctx.lineTo(7.57, 9.59);
+    ctx.bezierCurveTo(7.20, 9.96, 7.00, 10.45, 7.00, 11.00);
+    ctx.lineTo(7.00, 19.00);
+    ctx.bezierCurveTo(7.00, 20.10, 7.90, 21.00, 9.00, 21.00);
+    ctx.lineTo(16.00, 21.00);
+    ctx.bezierCurveTo(16.83, 21.00, 17.54, 20.50, 17.84, 19.78);
+    ctx.lineTo(20.55, 13.46);
+    ctx.bezierCurveTo(20.64, 13.24, 20.70, 13.00, 20.70, 12.75);
+    ctx.lineTo(20.70, 11.00);
+    ctx.bezierCurveTo(20.70, 9.90, 19.80, 9.00, 18.70, 9.00);
+    ctx.closePath();
+    ctx.stroke();
+
+    // 手腕
+    ctx.beginPath();
+    ctx.moveTo(2, 20);
+    ctx.lineTo(4, 20);
+    ctx.bezierCurveTo(4.55, 20, 5.00, 19.55, 5.00, 19.00);
+    ctx.lineTo(5.00, 10.00);
+    ctx.bezierCurveTo(5.00, 9.45, 4.55, 9.00, 4.00, 9.00);
+    ctx.lineTo(2, 9);
+    ctx.closePath();
+    ctx.stroke();
+
+    ctx.restore();
+}
+
+/** 空心瓶子：灌溉左侧用 */
+function drawBottleOutline(ctx, cx, cy, size, color, lineWidth) {
+    const half = size / 2;
+    const top = cy - half;
+    const bottom = cy + half;
+    const neck = size * 0.12;
+    const body = size * 0.24;
+    const capH = size * 0.11;
+    const shoulderY = top + size * 0.30;
+    const bodyTop = shoulderY + size * 0.16;
+    const radius = size * 0.09;
+
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lineWidth;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+
+    // 瓶盖
+    roundRectPath(ctx, cx - neck * 1.15, top, neck * 2.3, capH, size * 0.04);
+    ctx.stroke();
+
+    // 瓶颈 + 瓶身
+    ctx.beginPath();
+    ctx.moveTo(cx - neck, top + capH);
+    ctx.lineTo(cx - neck, shoulderY);
+    ctx.quadraticCurveTo(cx - neck, shoulderY + size * 0.06, cx - body, bodyTop);
+    ctx.lineTo(cx - body, bottom - radius);
+    ctx.quadraticCurveTo(cx - body, bottom, cx - body + radius, bottom);
+    ctx.lineTo(cx + body - radius, bottom);
+    ctx.quadraticCurveTo(cx + body, bottom, cx + body, bottom - radius);
+    ctx.lineTo(cx + body, bodyTop);
+    ctx.quadraticCurveTo(cx + neck, shoulderY + size * 0.06, cx + neck, shoulderY);
+    ctx.lineTo(cx + neck, top + capH);
+    ctx.stroke();
+
+    // 瓶身标签线
+    ctx.beginPath();
+    ctx.moveTo(cx - body * 0.58, cy + size * 0.10);
+    ctx.lineTo(cx + body * 0.58, cy + size * 0.10);
+    ctx.stroke();
+
     ctx.restore();
 }
 
@@ -2569,6 +2684,498 @@ function drawDynamic(ctx, d, t, layout) {
     });
 }
 
+/**
+ * 模板 11 · 小说阅读
+ * 极简阅读页：左上角色名 + 右上页码 + 章节标题 + 居中正文 + 底部阅读进度。
+ * 设计稿里的红色虚线框只是定位参考，正式卡片不画边框。
+ */
+const NOVEL_TITLE_Y = 170;
+const NOVEL_BODY_TOP = 220;
+const NOVEL_FOOT_H = 110;
+const NOVEL_MIN_H = 1350;
+
+function layoutNovel(ctx, d, maxHeight) {
+    const scale = d.font.scale;
+    const raw = String(d.text || '').trim();
+    const display = raw || '正文在此';
+    const short = display.length <= 18 && !display.includes('\n');
+
+    let block;
+    if (short) {
+        const size = fitSingleLine(ctx, display, {
+            size: 76 * scale,
+            width: 880,
+            stack: d.font.stack,
+            weight: '400',
+            tracking: 3,
+            minSize: 42,
+        });
+        block = { size, lh: size * 1.45, lines: [display], truncated: false };
+    } else {
+        block = fitTextBlockAuto(ctx, display, {
+            width: 880,
+            maxHeight: Math.max(160, maxHeight - NOVEL_BODY_TOP - NOVEL_FOOT_H),
+            size: 40 * scale,
+            lineHeight: 1.95,
+            stack: d.font.stack,
+            weight: '400',
+            tracking: 0.5,
+        });
+    }
+
+    const bodyH = block.lines.length * block.lh;
+    const minHeight = Math.min(maxHeight, NOVEL_MIN_H);
+    const height = Math.max(
+        minHeight,
+        Math.min(maxHeight, NOVEL_BODY_TOP + bodyH + NOVEL_FOOT_H),
+    );
+    return { height, block, bodyH, short };
+}
+
+function drawNovel(ctx, d, t, layout) {
+    const height = layout.height;
+    const scale = d.font.scale;
+
+    ctx.fillStyle = t.paper;
+    ctx.fillRect(0, 0, CARD_W, height);
+
+    // 左上角角色名
+    const charSize = fitSingleLine(ctx, d.char || '', {
+        size: 24 * scale,
+        width: 320,
+        stack: MONO_STACK,
+        weight: '400',
+        tracking: 1.2,
+        minSize: 14,
+    });
+    text(ctx, d.char || '', 70, 80, {
+        size: charSize,
+        stack: MONO_STACK,
+        color: rgba(t.ink, 0.5),
+        tracking: 1.2,
+    });
+
+    // 右上角页码
+    ctx.save();
+    roundRectPath(ctx, 956, 46, 64, 25, 8);
+    ctx.strokeStyle = rgba(t.ink, 0.32);
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.restore();
+    text(ctx, '52%', 988, 58.5 + 9.9 * scale, {
+    size: 22 * scale,
+    stack: MONO_STACK,
+    color: rgba(t.ink, 0.55),
+    tracking: 0.5,
+    align: 'center',
+});
+
+    // 章节标题
+    const chapter = d.mesid || '1';
+    const title = `第${chapter}章 ${d.chatName || d.char || '未命名'}`;
+    const titleSize = fitSingleLine(ctx, title, {
+        size: 50 * scale,
+        width: 880,
+        stack: d.font.stack,
+        weight: '600',
+        tracking: 1.5,
+        minSize: 28,
+    });
+    text(ctx, title, 70, NOVEL_TITLE_Y, {
+        size: titleSize,
+        stack: d.font.stack,
+        weight: '600',
+        color: t.ink,
+        tracking: 1.5,
+    });
+
+    // 正文：短句像设计稿一样居中放大；长文左对齐，从上往下排
+    if (layout.short) {
+        const bodyTop = NOVEL_BODY_TOP;
+        const bodyBottom = height - NOVEL_FOOT_H;
+        const baseline = (bodyTop + bodyBottom) / 2 + layout.block.size * 0.34;
+        text(ctx, layout.block.lines[0], CARD_W / 2, baseline, {
+            size: layout.block.size,
+            stack: d.font.stack,
+            weight: '400',
+            color: t.ink,
+            tracking: 3,
+            align: 'center',
+        });
+    } else {
+        drawTextBlock(ctx, layout.block, 70, NOVEL_BODY_TOP, {
+            stack: d.font.stack,
+            weight: '400',
+            color: t.ink,
+            tracking: 0.5,
+        });
+    }
+
+    // 底部阅读进度
+    text(ctx, '13.14%', CARD_W / 2, height - 48, {
+        size: 24 * scale,
+        stack: MONO_STACK,
+        color: rgba(t.ink, 0.45),
+        tracking: 1,
+        align: 'center',
+    });
+}
+
+/**
+ * 模板 12 · 晋江文案
+ * 青绿书页：作者专栏 / 作品信息 / 收藏数据 / 最近更新 + 目录 + 文案正文。
+ * 「类型」后面的内容由用户在「微调 · 文案」里自己填；
+ * 设计稿里的红色虚线框只是定位参考，正式卡片不画边框。
+ */
+const JJB_HEAD_H = 180;
+const JJB_PAD = 60;
+const JJB_AVATAR = 220;
+const JJB_AVATAR_Y = 190;
+const JJB_INFO_X = JJB_PAD + JJB_AVATAR + 40;
+const JJB_INFO_START = 240;
+const JJB_INFO_STEP = 42;
+const JJB_ACTION_TOP = 475;
+const JJB_ACTION_H = 70;
+const JJB_DIVIDER_Y = 565;
+const JJB_RECENT_Y = 610;
+const JJB_BODY_TOP = 645;
+const JJB_BODY_X = 80;
+const JJB_BODY_W = 920;
+const JJB_FOOT_H = 100;
+const JJB_MIN_H = 1350;
+
+function layoutJinjiangBlurb(ctx, d, maxHeight) {
+    const scale = d.font.scale;
+    const raw = String(d.text || '').trim();
+    const display = raw || '正文在此';
+    const short = display.length <= 20 && !display.includes('\n');
+
+    let block;
+    if (short) {
+        const size = fitSingleLine(ctx, display, {
+            size: 60 * scale,
+            width: JJB_BODY_W,
+            stack: d.font.stack,
+            weight: '400',
+            tracking: 2,
+            minSize: 36,
+        });
+        block = { size, lh: size * 1.5, lines: [display], truncated: false };
+    } else {
+        block = fitTextBlockAuto(ctx, display, {
+            width: JJB_BODY_W,
+            maxHeight: Math.max(160, maxHeight - JJB_BODY_TOP - JJB_FOOT_H),
+            size: 36 * scale,
+            lineHeight: 1.8,
+            stack: d.font.stack,
+            weight: '400',
+            tracking: 0.4,
+        });
+    }
+
+    const bodyH = block.lines.length * block.lh;
+    const minHeight = Math.min(maxHeight, JJB_MIN_H);
+    const height = Math.max(
+        minHeight,
+        Math.min(maxHeight, JJB_BODY_TOP + bodyH + JJB_FOOT_H + (short ? 0 : 40)),
+    );
+    return { height, block, bodyH, short };
+}
+
+function drawJinjiangBlurb(ctx, d, t, layout) {
+    const height = layout.height;
+    const scale = d.font.scale;
+
+    ctx.fillStyle = t.paper;
+    ctx.fillRect(0, 0, CARD_W, height);
+
+    // 顶部青绿标题栏
+    ctx.fillStyle = t.accent;
+    ctx.fillRect(0, 0, CARD_W, JJB_HEAD_H);
+    drawNavBack(ctx, 58, JJB_HEAD_H / 2, 30, '#ffffff', 3.4);
+
+    const title = d.chatName || d.char || '对话名';
+    const titleSize = fitSingleLine(ctx, title, {
+        size: 42 * Math.min(1, scale + 0.06),
+        width: 640,
+        stack: d.font.stack,
+        weight: '600',
+        tracking: 2,
+        minSize: 24,
+    });
+    text(ctx, title, CARD_W / 2, JJB_HEAD_H / 2 + titleSize * 0.36, {
+        size: titleSize,
+        stack: d.font.stack,
+        weight: '600',
+        color: '#ffffff',
+        tracking: 2,
+        align: 'center',
+    });
+    drawMoreDots(ctx, 1010, JJB_HEAD_H / 2, 4.5, 16, 'rgba(255,255,255,0.9)');
+
+    // 右上角「作者专栏」
+    ctx.save();
+    roundRectPath(ctx, 800, JJB_HEAD_H + 8, 220, 60, 30);
+    ctx.fillStyle = t.accent;
+    ctx.fill();
+    ctx.restore();
+    text(ctx, '作者专栏', 910, JJB_HEAD_H + 48, {
+        size: 27 * scale,
+        stack: d.font.stack,
+        weight: '600',
+        color: '#ffffff',
+        tracking: 2,
+        align: 'center',
+    });
+
+    // 左侧方形头像（有图用图，没有就写「角色头像」）
+    const avatarX = JJB_PAD;
+    const avatarY = JJB_AVATAR_Y;
+    ctx.save();
+    roundRectPath(ctx, avatarX, avatarY, JJB_AVATAR, JJB_AVATAR, 10);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.restore();
+
+    if (!drawImageCover(ctx, d.avatar, avatarX, avatarY, JJB_AVATAR, JJB_AVATAR, 10)) {
+        const avatarLabel = `${d.char || 'char'}头像`;
+        const avatarLabelSize = fitSingleLine(ctx, avatarLabel, {
+            size: 30 * scale,
+            width: 180,
+            stack: d.font.stack,
+            weight: '400',
+            tracking: 1,
+            minSize: 16,
+        });
+        text(ctx, avatarLabel, avatarX + JJB_AVATAR / 2, avatarY + JJB_AVATAR / 2 + 10, {
+            size: avatarLabelSize,
+            stack: d.font.stack,
+            weight: '400',
+            color: t.accent,
+            tracking: 1,
+            align: 'center',
+        });
+    }
+
+    ctx.save();
+    roundRectPath(ctx, avatarX, avatarY, JJB_AVATAR, JJB_AVATAR, 10);
+    ctx.strokeStyle = rgba(t.accent, 0.75);
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.restore();
+
+    // 作者信息：作者 / 类型（用户自定义）/ 字数 / 点击 / 积分 / 状态
+    const infoSize = 28 * scale;
+    const infoMaxW = CARD_W - JJB_INFO_X - JJB_PAD;
+    const drawInfo = (label, value, baseline, maxWidth = infoMaxW) => {
+        setFont(ctx, infoSize, d.font.stack, '400');
+        text(ctx, label, JJB_INFO_X, baseline, {
+            size: infoSize,
+            stack: d.font.stack,
+            weight: '400',
+            color: rgba(t.ink, 0.48),
+            tracking: 0.5,
+        });
+        const labelW = measureTracked(ctx, label, 0.5);
+        const valueSize = fitSingleLine(ctx, value, {
+            size: infoSize,
+            width: Math.max(80, maxWidth - labelW),
+            stack: d.font.stack,
+            weight: '400',
+            tracking: 0.5,
+            minSize: 15,
+        });
+        text(ctx, value, JJB_INFO_X + labelW, baseline, {
+            size: valueSize,
+            stack: d.font.stack,
+            weight: '400',
+            color: rgba(t.ink, 0.72),
+            tracking: 0.5,
+        });
+    };
+
+    // 作者行给右上角的「作者专栏」胶囊留出空间
+    drawInfo('作者 · ', d.char || 'char', JJB_INFO_START, 460);
+    drawInfo('类型：', d.decor?.jjblurbType || DECOR_TEXT.jjblurbType, JJB_INFO_START + JJB_INFO_STEP);
+    drawInfo('字数：', '520000（完结）', JJB_INFO_START + JJB_INFO_STEP * 2);
+    drawInfo('点击：', '202600（非V章均）', JJB_INFO_START + JJB_INFO_STEP * 3);
+    drawInfo('积分：', '11.28亿', JJB_INFO_START + JJB_INFO_STEP * 4);
+    drawInfo('状态：', '已签约', JJB_INFO_START + JJB_INFO_STEP * 5);
+
+    // 开始阅读按钮
+    ctx.save();
+    roundRectPath(ctx, JJB_PAD, JJB_ACTION_TOP, 200, JJB_ACTION_H, 10);
+    ctx.fillStyle = t.accent;
+    ctx.fill();
+    ctx.restore();
+    text(ctx, '开始阅读', JJB_PAD + 100, JJB_ACTION_TOP + JJB_ACTION_H / 2 + 10, {
+        size: 30 * scale,
+        stack: d.font.stack,
+        weight: '600',
+        color: '#ffffff',
+        tracking: 2,
+        align: 'center',
+    });
+
+    // 收藏 / 霸王票 / 灌溉
+    const stats = [
+        { icon: 'star', label: '已收藏', value: '202611' },
+        { icon: 'thumb', label: '霸王票', value: 'No_1314' },
+        { icon: 'bottle', label: '灌溉', value: '520521' },
+    ];
+    const boxW = 206;
+    const boxGap = 20;
+    const boxStart = 320;
+    const labelSize = 28 * scale;
+    const valueSize = 21 * scale;
+    const iconSlot = 30;
+    const iconGap = 8;
+    const iconCenterY = JJB_ACTION_TOP + JJB_ACTION_H / 2;
+    stats.forEach((item, index) => {
+        const x = boxStart + index * (boxW + boxGap);
+        ctx.save();
+        roundRectPath(ctx, x, JJB_ACTION_TOP, boxW, JJB_ACTION_H, 10);
+        ctx.strokeStyle = rgba(t.accent, 0.55);
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.restore();
+
+        // 图标 + 两行文字作为一个整体在框内居中
+        setFont(ctx, labelSize, d.font.stack, '600');
+        const labelW = measureTracked(ctx, item.label, 1);
+        setFont(ctx, valueSize, d.font.stack, '400');
+        const valueW = measureTracked(ctx, item.value, 0.5);
+        const textW = Math.max(labelW, valueW);
+        const groupW = iconSlot + iconGap + textW;
+        const groupX = x + (boxW - groupW) / 2;
+        const iconCx = groupX + iconSlot / 2;
+        const textCx = groupX + iconSlot + iconGap + textW / 2;
+
+        if (item.icon === 'star') {
+            drawStarFilled(ctx, iconCx, iconCenterY, 14, t.accent);
+        } else if (item.icon === 'thumb') {
+            drawThumbOutline(ctx, iconCx, iconCenterY, 30, t.accent, 2);
+        } else {
+            drawBottleOutline(ctx, iconCx, iconCenterY, 30, t.accent, 2);
+        }
+
+        text(ctx, item.label, textCx, JJB_ACTION_TOP + 30, {
+            size: labelSize,
+            stack: d.font.stack,
+            weight: '600',
+            color: t.ink,
+            tracking: 1,
+            align: 'center',
+        });
+        text(ctx, item.value, textCx, JJB_ACTION_TOP + 58, {
+            size: valueSize,
+            stack: d.font.stack,
+            weight: '400',
+            color: rgba(t.ink, 0.65),
+            tracking: 0.5,
+            align: 'center',
+        });
+    });
+
+    // 分隔线
+    ctx.save();
+    ctx.strokeStyle = rgba(t.ink, 0.12);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(JJB_PAD, JJB_DIVIDER_Y + 0.5);
+    ctx.lineTo(CARD_W - JJB_PAD, JJB_DIVIDER_Y + 0.5);
+    ctx.stroke();
+    ctx.restore();
+
+    // 最近更新 + 目录
+    const recentLabel = '最近更新：';
+    const recentValue = `第${d.mesid || 'n'}章 ${d.time || 'yyyy/mm/dd hh:mm:ss'}`;
+    const recentSize = 28 * scale;
+    setFont(ctx, recentSize, d.font.stack, '500');
+    text(ctx, recentLabel, JJB_PAD, JJB_RECENT_Y, {
+        size: recentSize,
+        stack: d.font.stack,
+        weight: '500',
+        color: t.accent,
+        tracking: 1,
+    });
+    const recentLabelW = measureTracked(ctx, recentLabel, 1);
+    const recentValueSize = fitSingleLine(ctx, recentValue, {
+        size: recentSize,
+        width: 700,
+        stack: d.font.stack,
+        weight: '500',
+        tracking: 0.5,
+        minSize: 16,
+    });
+    text(ctx, recentValue, JJB_PAD + recentLabelW, JJB_RECENT_Y, {
+        size: recentValueSize,
+        stack: d.font.stack,
+        weight: '500',
+        color: t.ink,
+        tracking: 0.5,
+    });
+
+    ctx.save();
+    ctx.strokeStyle = rgba(t.ink, 0.2);
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(944, JJB_RECENT_Y - 24);
+    ctx.lineTo(944, JJB_RECENT_Y + 8);
+    ctx.stroke();
+    ctx.restore();
+    text(ctx, '目录', CARD_W - JJB_PAD, JJB_RECENT_Y, {
+        size: 30 * scale,
+        stack: d.font.stack,
+        weight: '600',
+        color: t.accent,
+        tracking: 2,
+        align: 'right',
+    });
+
+    // 最近更新下方的细线
+    ctx.save();
+    ctx.strokeStyle = rgba(t.ink, 0.10);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(JJB_PAD, JJB_BODY_TOP - 18 + 0.5);
+    ctx.lineTo(CARD_W - JJB_PAD, JJB_BODY_TOP - 18 + 0.5);
+    ctx.stroke();
+    ctx.restore();
+
+    // 文案正文：短句居中，长文从左上开始
+    if (layout.short) {
+        const bodyTop = JJB_BODY_TOP;
+        const bodyBottom = height - JJB_FOOT_H;
+        const baseline = (bodyTop + bodyBottom) / 2 + layout.block.size * 0.34;
+        text(ctx, layout.block.lines[0], CARD_W / 2, baseline, {
+            size: layout.block.size,
+            stack: d.font.stack,
+            weight: '400',
+            color: t.ink,
+            tracking: 2,
+            align: 'center',
+        });
+    } else {
+        drawTextBlock(ctx, layout.block, JJB_BODY_X, JJB_BODY_TOP + 20, {
+            stack: d.font.stack,
+            weight: '400',
+            color: t.ink,
+            tracking: 0.4,
+        });
+    }
+
+    // 右下角收起
+    text(ctx, '收起 ^', CARD_W - JJB_PAD, height - 44, {
+        size: 24 * scale,
+        stack: d.font.stack,
+        weight: '400',
+        color: rgba(t.ink, 0.35),
+        tracking: 1,
+        align: 'right',
+    });
+}
+
 const TEMPLATES = [
     {
         id: 'archive',
@@ -2649,6 +3256,22 @@ const TEMPLATES = [
         defaults: { paper: '#0D7C8B', ink: '#F3FAFA', accent: '#9CE0E4' },
         layout: layoutDynamic,
         draw: drawDynamic,
+    },
+    {
+        id: 'novel',
+        name: '小说阅读',
+        desc: '章节正文 · 阅读进度 · 长文本更佳',
+        defaults: { paper: '#F7F7F5', ink: '#2F2F2F', accent: '#5BA58F' },
+        layout: layoutNovel,
+        draw: drawNovel,
+    },
+    {
+        id: 'jjblurb',
+        name: '晋江文案',
+        desc: '作者专栏 · 文案页',
+        defaults: { paper: '#FFFFFF', ink: '#3A3A3A', accent: '#5BA58F' },
+        layout: layoutJinjiangBlurb,
+        draw: drawJinjiangBlurb,
     },
 ];
 
