@@ -4110,6 +4110,8 @@ class ExportPanel {
         this.busy = false;
         this.layoutCache = null;
         this.textControlsFor = '';
+        this.viewportAttached = false;
+        this.onViewportChange = null;
         this.build();
     }
 
@@ -4206,12 +4208,29 @@ class ExportPanel {
             }
         });
         dialog.addEventListener('close', () => this.onClosed());
-        window.addEventListener('resize', () => this.repin());
-        window.addEventListener('orientationchange', () => this.repin());
-        window.visualViewport?.addEventListener?.('resize', () => this.repin());
 
         this.buildGrid();
         this.buildAdjustControls();
+    }
+
+    // 视口监听只在导出面板真正打开时挂载，关闭时摘掉：
+    // 书签功能关闭 / 导出面板关闭后都不留全局监听。
+    attachViewportListeners() {
+        if (this.viewportAttached) return;
+        this.viewportAttached = true;
+        this.onViewportChange = this.onViewportChange || (() => this.repin());
+        window.addEventListener('resize', this.onViewportChange);
+        window.addEventListener('orientationchange', this.onViewportChange);
+        window.visualViewport?.addEventListener?.('resize', this.onViewportChange);
+    }
+
+    detachViewportListeners() {
+        if (!this.viewportAttached) return;
+        this.viewportAttached = false;
+        if (!this.onViewportChange) return;
+        window.removeEventListener('resize', this.onViewportChange);
+        window.removeEventListener('orientationchange', this.onViewportChange);
+        window.visualViewport?.removeEventListener?.('resize', this.onViewportChange);
     }
 
     // ---- 模板选择 ----
@@ -4632,6 +4651,7 @@ class ExportPanel {
         } else {
             this.dialog.setAttribute('open', '');
         }
+        this.attachViewportListeners();
         this.repin();
 
         // 焦点落在面板本身，避免关闭按钮一进来就被画出焦点框
@@ -4646,6 +4666,8 @@ class ExportPanel {
         if (typeof this.dialog.close === 'function' && this.dialog.open) {
             try {
                 this.dialog.close();
+                // close 事件是异步派发的；这里同步摘掉视口监听，避免面板关了还留着全局监听
+                this.detachViewportListeners();
                 return;
             } catch (error) {
                 /* 落到下面的移除逻辑 */
@@ -4656,6 +4678,7 @@ class ExportPanel {
     }
 
     onClosed() {
+        this.detachViewportListeners();
         this.dialog.classList.remove('is-on');
         this.$zoom?.classList.remove('is-on');
         this.hideToast();
@@ -4774,24 +4797,58 @@ function injectDetailButton() {
     return true;
 }
 
+let detailDialogObserver = null;
+let detailDialogWatchTimer = 0;
+
+function stopDetailDialogWatch() {
+    if (detailDialogObserver) {
+        try { detailDialogObserver.disconnect(); } catch (error) { /* 忽略 */ }
+        detailDialogObserver = null;
+    }
+    if (detailDialogWatchTimer) {
+        clearTimeout(detailDialogWatchTimer);
+        detailDialogWatchTimer = 0;
+    }
+}
+
 function watchDetailDialog() {
+    stopDetailDialogWatch();
     if (injectDetailButton()) return;
 
     // 详情弹窗由 index.js 在启动时创建；万一还没建好，等它出现
     const observer = new MutationObserver(() => {
-        if (injectDetailButton()) observer.disconnect();
+        if (!injectDetailButton()) return;
+        observer.disconnect();
+        if (detailDialogObserver === observer) detailDialogObserver = null;
     });
+    detailDialogObserver = observer;
     observer.observe(document.body, { childList: true, subtree: true });
-    setTimeout(() => observer.disconnect(), 20000);
+    detailDialogWatchTimer = setTimeout(() => {
+        observer.disconnect();
+        if (detailDialogObserver === observer) detailDialogObserver = null;
+        detailDialogWatchTimer = 0;
+    }, 20000);
 }
 
 // ============================================================
-// 十一、启动
+// 十一、启动 / 关闭
+// ------------------------------------------------------------
+// 导出是书签收藏的附加功能，跟随书签开关：
+//   · stop()：撤掉详情里的导出按钮和监听，收起导出面板；
+//   · start()：重新挂回详情入口，可重复调用。
+// 模板、配色、字体等偏好数据都不动。
 // ============================================================
 
+let exportStarted = false;
+let kaiWarmUpDone = false;
+
 function start() {
+    exportStarted = true;
     injectUiStyle();
     watchDetailDialog();
+
+    if (kaiWarmUpDone) return;
+    kaiWarmUpDone = true;
 
     // 字体到位后再渲染，否则首次测量会用到 fallback 字形
     if (document.fonts?.ready) {
@@ -4804,6 +4861,16 @@ function start() {
         const warmUp = () => { ensureBundledKai(); };
         if (typeof requestIdleCallback === 'function') requestIdleCallback(warmUp, { timeout: 4000 });
         else setTimeout(warmUp, 2500);
+    }
+}
+
+function stop() {
+    exportStarted = false;
+    stopDetailDialogWatch();
+    document.querySelectorAll('#quote-detail-overlay .sa-detail-export').forEach(button => button.remove());
+
+    if (exportPanel?.dialog?.open) {
+        try { exportPanel.close(); } catch (error) { /* 忽略 */ }
     }
 }
 
@@ -4828,4 +4895,7 @@ globalThis.STArchiveExport = Object.freeze({
     buildCardData,
     open: openExportPanel,
     ensureKai: ensureBundledKai,
+    start,
+    stop,
+    isRunning: () => exportStarted,
 });

@@ -1,6 +1,6 @@
 // @ts-nocheck
-// 装饰配色：必须在任何界面渲染之前执行，把 --sa-* 变量写进 :root
-import './theme.js';
+// 装饰配色 + 功能开关：必须在任何界面渲染之前执行，把 --sa-* 变量写进 :root
+import { onFeatureSettingsChange, readFeatureSettings } from './theme.js';
 
 // ==================================================
 // 共享存储层
@@ -337,7 +337,9 @@ function setArchiveRenderLimit(value) {
     const style = document.createElement('style');
     style.id = 'st-archive-early-style';
     style.textContent = [
-        '#chat .welcomePanel .recentChatList{display:none !important;}',
+        // 只有首页功能开启时才隐藏原生最近聊天列表；关闭后直接恢复酒馆原生列表。
+        // 用 :where() 让优先级与改造前保持一致，fallback 的 style.css 规则仍然能覆盖它。
+        ':where(body.sa-home-active) #chat .welcomePanel .recentChatList{display:none !important;}',
         '.mes_text .quote-underline{text-decoration-line:underline !important;',
         'text-decoration-color:rgba(var(--sa-accent-rgb, 164, 80, 80),0.75) !important;',
         'text-decoration-thickness:1.5px !important;text-underline-offset:3px !important;}',
@@ -345,7 +347,7 @@ function setArchiveRenderLimit(value) {
     (document.head || document.documentElement).appendChild(style);
 })();
 
-(function () {
+const homeArchive = (function () {
     console.log("✨ [ST-档案馆] v1.8.0 配色版已启动！");
 
     function escapeHtml(value) {
@@ -373,6 +375,14 @@ function setArchiveRenderLimit(value) {
         pinnedCharNames: new Set(),
         scrollTop: 0,
     };
+
+    // ---- 功能开关：首页生命周期 ----
+    // 关闭时必须能摘掉下面这些资源；重新开启时按同一套初始化流程重建。
+    let homeStarted = false;
+    let homeChatObserver = null;
+    let homePollTimer = 0;
+    let homeVisibilityHandler = null;
+    let archiveLimitCleanup = null;
 
     function applyArchiveLimitViewportBounds() {
         pinLayerToVisibleViewport(archiveLimitOverlay);
@@ -432,15 +442,39 @@ function setArchiveRenderLimit(value) {
             event.preventDefault();
             confirm();
         });
-        document.addEventListener('keydown', (event) => {
+        const onKeydown = (event) => {
             if (event.key !== 'Escape' || !overlay.classList.contains('show')) return;
             event.preventDefault();
             close();
-        });
+        };
+        document.addEventListener('keydown', onKeydown);
+
+        // 手机软键盘弹出、地址栏伸缩、横竖屏切换时，保持 limit 弹窗留在可见视口内。
+        // 这些监听随弹窗一起创建 / 销毁，首页功能关闭时不会留下全局监听。
+        bindArchiveLimitViewportListeners();
+
+        archiveLimitCleanup = () => {
+            document.removeEventListener('keydown', onKeydown);
+            window.removeEventListener('resize', refreshArchiveLimitBounds);
+            window.removeEventListener('orientationchange', refreshArchiveLimitBounds);
+            window.visualViewport?.removeEventListener?.('resize', refreshArchiveLimitBounds);
+            window.visualViewport?.removeEventListener?.('scroll', refreshArchiveLimitBounds);
+        };
 
         archiveLimitOverlay = overlay;
         archiveLimitInput = input;
         return overlay;
+    }
+
+    function destroyArchiveLimitDialog() {
+        if (archiveLimitCleanup) {
+            try { archiveLimitCleanup(); } catch (error) { /* 忽略 */ }
+            archiveLimitCleanup = null;
+        }
+        archiveLimitOverlay?.remove();
+        archiveLimitOverlay = null;
+        archiveLimitInput = null;
+        archiveLimitReturnFocus = null;
     }
 
     function openArchiveLimitDialog() {
@@ -468,11 +502,13 @@ function setArchiveRenderLimit(value) {
     }
 
     // 手机软键盘弹出、地址栏伸缩、横竖屏切换时，保持 limit 弹窗留在可见视口内
-    window.addEventListener('resize', refreshArchiveLimitBounds);
-    window.addEventListener('orientationchange', refreshArchiveLimitBounds);
-    if (window.visualViewport && typeof window.visualViewport.addEventListener === 'function') {
-        window.visualViewport.addEventListener('resize', refreshArchiveLimitBounds);
-        window.visualViewport.addEventListener('scroll', refreshArchiveLimitBounds);
+    function bindArchiveLimitViewportListeners() {
+        window.addEventListener('resize', refreshArchiveLimitBounds);
+        window.addEventListener('orientationchange', refreshArchiveLimitBounds);
+        if (window.visualViewport && typeof window.visualViewport.addEventListener === 'function') {
+            window.visualViewport.addEventListener('resize', refreshArchiveLimitBounds);
+            window.visualViewport.addEventListener('scroll', refreshArchiveLimitBounds);
+        }
     }
 
     function collectCharacterTags() {
@@ -508,13 +544,13 @@ function setArchiveRenderLimit(value) {
 
     // 重命名存档会让酒馆重绘欢迎面板，滚动位置也会被重置；只记录“档案馆存在时”的滚动位置，
     // 重建后恢复。切到聊天页时档案馆已被移除，不会把聊天页的滚动位置误记进来。
-    document.addEventListener('scroll', (event) => {
+    function handleArchiveScroll(event) {
         const target = event.target;
         if (!(target instanceof Element) || target.id !== 'chat') return;
         // 只读一个缓存布尔值：滚动时不再每个事件都查一次 DOM
         if (!archiveView.wrapper?.isConnected) return;
         archiveUiState.scrollTop = target.scrollTop;
-    }, { capture: true, passive: true });
+    }
 
     function restoreArchiveScrollPosition() {
         const target = archiveUiState.scrollTop;
@@ -1337,6 +1373,7 @@ function setArchiveRenderLimit(value) {
     }
 
     function scheduleArchiveHealthCheck(delay = 3000) {
+        if (!homeStarted) return;
         if (archiveHealthTimer || archiveFallbackActive) return;
         archiveHealthTimer = setTimeout(() => {
             archiveHealthTimer = 0;
@@ -1367,6 +1404,8 @@ function setArchiveRenderLimit(value) {
     let archiveRenderFrame = 0;
 
     function runArchiveRender() {
+        if (!homeStarted) return;
+
         const nativeList = document.querySelector('.recentChatList');
         if (!nativeList) return;
 
@@ -1403,6 +1442,7 @@ function setArchiveRenderLimit(value) {
     }
 
     function queueArchiveRender() {
+        if (!homeStarted) return;
         if (archiveRenderFrame) return;
 
         const frame = requestAnimationFrame(() => {
@@ -1426,39 +1466,171 @@ function setArchiveRenderLimit(value) {
     }
 
     function observeChatContainer() {
+        if (!homeStarted) return;
+
         const chat = document.getElementById('chat');
         if (!chat) {
             // 极端情况下扩展比 #chat 先加载，等 DOM 就绪再挂
-            document.addEventListener('DOMContentLoaded', observeChatContainer, { once: true });
+            document.addEventListener('DOMContentLoaded', () => {
+                if (homeStarted) observeChatContainer();
+            }, { once: true });
             return;
         }
 
-        // 只看 #chat 的直接子节点：欢迎面板整体换掉才会触发，
-        // 档案馆自己插进 welcomePanel 内部的重绘不会反过来触发自己。
+        homeChatObserver?.disconnect();
         try {
-            new MutationObserver(queueArchiveRender).observe(chat, { childList: true });
+            // 只看 #chat 的直接子节点：欢迎面板整体换掉才会触发，
+            // 档案馆自己插进 welcomePanel 内部的重绘不会反过来触发自己。
+            homeChatObserver = new MutationObserver(queueArchiveRender);
+            homeChatObserver.observe(chat, { childList: true });
         } catch (error) {
             console.warn('[ST-档案馆] 监听首页容器失败', error);
         }
         queueArchiveRender();
     }
 
-    observeChatContainer();
-    // 首次加载的健康检查：如果欢迎页在预期时间内没有出现可用的档案馆，回退原生列表。
-    scheduleArchiveHealthCheck();
-    // 从别的窗口切回来时补一次，避免被遮挡期间错过重建
-    document.addEventListener('visibilitychange', () => {
-        if (!document.hidden) queueArchiveRender();
-    });
-    // 兜底轮询：从 200ms 放宽到 800ms，而且命中缓存时几乎不做事。
-    setInterval(queueArchiveRender, 800);
+    /**
+     * 开启首页档案馆：接管欢迎页最近聊天列表。
+     * 重复调用不会重复绑定监听 / Observer / 定时器。
+     */
+    function start() {
+        if (homeStarted) return;
+        homeStarted = true;
+
+        document.body?.classList.add('sa-home-active');
+
+        observeChatContainer();
+        // 首次加载的健康检查：如果欢迎页在预期时间内没有出现可用的档案馆，回退原生列表。
+        scheduleArchiveHealthCheck();
+
+        // 从别的窗口切回来时补一次，避免被遮挡期间错过重建
+        homeVisibilityHandler = () => {
+            if (!document.hidden) queueArchiveRender();
+        };
+        document.addEventListener('visibilitychange', homeVisibilityHandler);
+
+        // 兜底轮询：从 200ms 放宽到 800ms，而且命中缓存时几乎不做事。
+        homePollTimer = setInterval(queueArchiveRender, 800);
+
+        document.addEventListener('scroll', handleArchiveScroll, { capture: true, passive: true });
+    }
+
+    /**
+     * 关闭首页档案馆：摘掉自己的监听 / Observer / 定时器，
+     * 移除档案馆外壳并把酒馆原生最近聊天列表放出来。
+     */
+    function stop() {
+        if (!homeStarted) return;
+        homeStarted = false;
+
+        if (homePollTimer) {
+            clearInterval(homePollTimer);
+            homePollTimer = 0;
+        }
+        if (archiveHealthTimer) {
+            clearTimeout(archiveHealthTimer);
+            archiveHealthTimer = 0;
+        }
+        if (archiveRenderFrame) {
+            try { cancelAnimationFrame(archiveRenderFrame); } catch (error) { /* 忽略 */ }
+            archiveRenderFrame = 0;
+        }
+
+        if (homeVisibilityHandler) {
+            document.removeEventListener('visibilitychange', homeVisibilityHandler);
+            homeVisibilityHandler = null;
+        }
+        document.removeEventListener('scroll', handleArchiveScroll, { capture: true, passive: true });
+
+        homeChatObserver?.disconnect();
+        homeChatObserver = null;
+
+        disconnectArchiveObservers();
+        destroyArchiveLimitDialog();
+
+        // 移除档案馆外壳，恢复原生最近聊天列表
+        document.querySelectorAll('.my-folded-wrapper').forEach(wrapper => wrapper.remove());
+        archiveView.wrapper = null;
+        archiveView.listContainer = null;
+        archiveView.nativeList = null;
+        archiveView.failedSignature = '';
+
+        const nativeList = document.querySelector('.recentChatList');
+        if (nativeList) nativeList.style.display = '';
+
+        archiveFallbackActive = false;
+        archiveHealthChecks = 0;
+        document.body?.classList.remove('sa-archive-fallback');
+        document.body?.classList.remove('sa-home-active');
+    }
+
+    return { start, stop, isRunning: () => homeStarted };
 })();
 
 
-(function () {
+const quoteArchive = (function () {
     console.log("📚 [ST-档案馆] 拾遗模块已加载（v1.6.0）！");
 
-    if (document.getElementById('quote-fab')) return;
+    // ==================================================
+    // 功能开关：书签 / 剧情索引生命周期
+    // --------------------------------------------------
+    // 书签关闭时要摘掉的东西全部登记在这里：
+    //   · 全局（document / window / body）监听 → AbortController
+    //   · eventSource 订阅 → 明确 removeListener
+    //   · 同步引擎的 Observer / 定时器 → stopQuoteRuntime()
+    // 重新开启时沿同一套初始化流程重新登记，重复调用不会叠加。
+    // ==================================================
+    let bookmarkStarted = false;
+    let bookmarkRuntimeStarted = false;
+    let bookmarkSafetyTimer = 0;
+    let bookmarkRuntimeVisibilityHandler = null;
+    let plotIndexStarted = false;
+    let plotInitObserver = null;
+    let plotInitTimer = 0;
+    let plotLayerAbort = null;
+
+    const bookmarkGlobalBinders = [];
+    const bookmarkGlobalUnbinders = [];
+    const bookmarkEventSourceSubscriptions = [];
+
+    function addBookmarkGlobalBinder(register) {
+        if (typeof register === 'function') bookmarkGlobalBinders.push(register);
+    }
+
+    function bindBookmarkGlobalListeners() {
+        unbindBookmarkGlobalListeners();
+        bookmarkGlobalBinders.forEach(register => {
+            try {
+                const unbind = register();
+                if (typeof unbind === 'function') bookmarkGlobalUnbinders.push(unbind);
+            } catch (error) {
+                console.warn('[ST-档案馆] 绑定书签全局监听失败', error);
+            }
+        });
+    }
+
+    function unbindBookmarkGlobalListeners() {
+        bookmarkGlobalUnbinders.forEach(unbind => {
+            try { unbind(); } catch (error) { /* 忽略 */ }
+        });
+        bookmarkGlobalUnbinders.length = 0;
+    }
+
+    function subscribeBookmarkEvent(eventSource, type, handler) {
+        if (!eventSource?.on || !type || typeof handler !== 'function') return;
+        eventSource.on(type, handler);
+        bookmarkEventSourceSubscriptions.push([eventSource, type, handler]);
+    }
+
+    function unsubscribeBookmarkEvents() {
+        bookmarkEventSourceSubscriptions.forEach(([eventSource, type, handler]) => {
+            try {
+                if (typeof eventSource.removeListener === 'function') eventSource.removeListener(type, handler);
+                else if (typeof eventSource.off === 'function') eventSource.off(type, handler);
+            } catch (error) { /* 忽略 */ }
+        });
+        bookmarkEventSourceSubscriptions.length = 0;
+    }
 
     // 旧版本把 .ch_name 的整段文本存了下来，会带消息时间戳，这里做一次兼容清理
     function normalizeCharName(value) {
@@ -1790,6 +1962,7 @@ function setArchiveRenderLimit(value) {
 
     // 聊天改名时同步改写已存收藏的 chatKey，否则收藏会从「当前聊天」里消失
     function handleChatRenamed(eventData) {
+        if (!bookmarkRuntimeStarted) return;
         const data = eventData?.detail && typeof eventData.detail === 'object' ? eventData.detail : eventData;
         if (!data || typeof data !== 'object') return;
 
@@ -1835,6 +2008,7 @@ function setArchiveRenderLimit(value) {
     // 角色改名时，酒馆会把头像文件一起改名，scope 从 char:旧头像 变成 char:新头像。
     // 这里只做一层收藏遍历 + 单次字符串比较（O(1)），不会出现“角色表 × 收藏表”的双层循环。
     function handleCharacterRenamed(oldAvatar, newAvatar) {
+        if (!bookmarkRuntimeStarted) return;
         const oldId = String(oldAvatar || '').trim();
         const newId = String(newAvatar || '').trim();
         if (!oldId || !newId) return;
@@ -1936,6 +2110,7 @@ function setArchiveRenderLimit(value) {
     }
 
     function handleCharacterDeleted(eventData) {
+        if (!bookmarkRuntimeStarted) return;
         const data = eventData?.detail && typeof eventData.detail === 'object' ? eventData.detail : eventData;
         const character = data?.character || data;
         const avatar = String(character?.avatar || data?.avatar || '').trim();
@@ -1953,19 +2128,19 @@ function setArchiveRenderLimit(value) {
             if (!eventSource?.on || !eventTypes) return;
 
             if (eventTypes.CHAT_RENAMED) {
-                eventSource.on(eventTypes.CHAT_RENAMED, handleChatRenamed);
+                subscribeBookmarkEvent(eventSource, eventTypes.CHAT_RENAMED, handleChatRenamed);
             }
             if (eventTypes.CHARACTER_RENAMED) {
-                eventSource.on(eventTypes.CHARACTER_RENAMED, handleCharacterRenamed);
+                subscribeBookmarkEvent(eventSource, eventTypes.CHARACTER_RENAMED, handleCharacterRenamed);
             }
             if (eventTypes.CHARACTER_DELETED) {
-                eventSource.on(eventTypes.CHARACTER_DELETED, handleCharacterDeleted);
+                subscribeBookmarkEvent(eventSource, eventTypes.CHARACTER_DELETED, handleCharacterDeleted);
             }
 
             // 群/角色其它编辑后，拾遗里显示的实时名字也要跟着换
             [eventTypes.GROUP_UPDATED, eventTypes.CHARACTER_EDITED]
                 .filter(Boolean)
-                .forEach(type => eventSource.on(type, invalidateLiveChatNameCache));
+                .forEach(type => subscribeBookmarkEvent(eventSource, type, invalidateLiveChatNameCache));
         } catch (error) {
             console.warn('[ST-档案馆] 监听聊天改名事件失败', error);
         }
@@ -2441,8 +2616,7 @@ function setArchiveRenderLimit(value) {
     let activeQuoteTab = 'current';
     const expandedQuoteGroups = new Set();
 
-    // 改名事件只发一次，越早挂上越好（不依赖面板是否打开）
-    bindChatRenameListener();
+    // 改名事件在 startBookmark() 里挂载（功能开关关闭时不监听，重新开启后恢复）
 
     // ==================================================
     // 正文渲染引擎：从“每秒全书扫描”改成“事件驱动 + 只看可见”
@@ -2554,6 +2728,7 @@ function setArchiveRenderLimit(value) {
     let syncFrame = 0;
 
     function scheduleMessageSync(mes, force = false) {
+        if (!bookmarkRuntimeStarted) return;
         if (!(mes instanceof Element) || !mes.classList.contains('mes')) return;
         if (!mes.isConnected) return;
 
@@ -2563,6 +2738,7 @@ function setArchiveRenderLimit(value) {
     }
 
     function requestSyncFlush() {
+        if (!bookmarkRuntimeStarted) return;
         if (syncFrame) return;
         syncFrame = requestAnimationFrame(() => {
             syncFrame = 0;
@@ -2571,6 +2747,7 @@ function setArchiveRenderLimit(value) {
     }
 
     function flushDirtyMessages() {
+        if (!bookmarkRuntimeStarted) return;
         if (!dirtyMessages.size) return;
 
         const ctx = getChatContext();
@@ -2698,6 +2875,7 @@ function setArchiveRenderLimit(value) {
     }
 
     function refreshAllSynced() {
+        if (!bookmarkRuntimeStarted) return;
         syncedMessages.forEach(mes => {
             if (mes.isConnected) dirtyMessages.add(mes);
             else syncedMessages.delete(mes);
@@ -2879,6 +3057,7 @@ function setArchiveRenderLimit(value) {
     }
 
     function safetyTick() {
+        if (!bookmarkRuntimeStarted) return;
         try {
             ensureRuntimeChat();
             if (!messageIntersectionObserver) startMessageObservers();
@@ -2896,6 +3075,9 @@ function setArchiveRenderLimit(value) {
     }
 
     function startQuoteRuntime() {
+        if (bookmarkRuntimeStarted) return;
+        bookmarkRuntimeStarted = true;
+
         const ctx = getChatContext();
         const chatInfo = getCurrentChatInfo();
         runtimeChatKey = chatInfo.active ? chatInfo.key : '';
@@ -2910,10 +3092,12 @@ function setArchiveRenderLimit(value) {
             [eventTypes.CHAT_CHANGED, eventTypes.CHAT_LOADED, eventTypes.MORE_MESSAGES_LOADED]
                 .filter(Boolean)
                 .forEach(type => {
-                    eventSource.on(type, () => {
+                    subscribeBookmarkEvent(eventSource, type, () => {
+                        if (!bookmarkRuntimeStarted) return;
                         ensureRuntimeChat();
                         // 新面板可能还在同一帧里陆续插入，等下一帧再扫一次
                         requestAnimationFrame(() => {
+                            if (!bookmarkRuntimeStarted) return;
                             scanMessages();
                             scheduleVisibleSync();
                         });
@@ -2923,21 +3107,51 @@ function setArchiveRenderLimit(value) {
             [eventTypes.CHARACTER_MESSAGE_RENDERED, eventTypes.USER_MESSAGE_RENDERED]
                 .filter(Boolean)
                 .forEach(type => {
-                    eventSource.on(type, () => {
+                    subscribeBookmarkEvent(eventSource, type, () => {
+                        if (!bookmarkRuntimeStarted) return;
                         scanMessages();
                         scheduleVisibleSync();
                     });
                 });
         }
 
-        document.addEventListener('visibilitychange', () => {
-            if (document.hidden) return;
+        bookmarkRuntimeVisibilityHandler = () => {
+            if (document.hidden || !bookmarkRuntimeStarted) return;
             scanMessages();
             scheduleVisibleSync();
-        });
+        };
+        document.addEventListener('visibilitychange', bookmarkRuntimeVisibilityHandler);
 
         // 兜底：每 2 秒只做一次“很便宜的检查”。有缓存时不会产生任何 DOM 写入。
-        setInterval(safetyTick, 2000);
+        bookmarkSafetyTimer = setInterval(safetyTick, 2000);
+    }
+
+    /**
+     * 停止同步引擎：摘掉书签自己的 Observer / 定时器 / eventSource 订阅。
+     * 只停运行资源，不碰收藏数据。
+     */
+    function stopQuoteRuntime() {
+        bookmarkRuntimeStarted = false;
+
+        if (bookmarkSafetyTimer) {
+            clearInterval(bookmarkSafetyTimer);
+            bookmarkSafetyTimer = 0;
+        }
+
+        if (bookmarkRuntimeVisibilityHandler) {
+            document.removeEventListener('visibilitychange', bookmarkRuntimeVisibilityHandler);
+            bookmarkRuntimeVisibilityHandler = null;
+        }
+
+        unsubscribeBookmarkEvents();
+
+        try { messageIntersectionObserver?.disconnect?.(); } catch (error) { /* 忽略 */ }
+        messageIntersectionObserver = null;
+        try { chatMutationObserver?.disconnect(); } catch (error) { /* 忽略 */ }
+        chatMutationObserver = null;
+
+        observersStarted = false;
+        observedMessages = new WeakSet();
     }
 
     function renderQuotePoem(list) {
@@ -3037,12 +3251,15 @@ function setArchiveRenderLimit(value) {
     }
 
     // 旋转屏幕、地址栏收起/展开、软键盘变化时，重新把详情弹层钉回可见视口
-    window.addEventListener('resize', refreshQuoteDetailBounds);
-    window.addEventListener('orientationchange', refreshQuoteDetailBounds);
-    if (window.visualViewport && typeof window.visualViewport.addEventListener === 'function') {
-        window.visualViewport.addEventListener('resize', refreshQuoteDetailBounds);
-        window.visualViewport.addEventListener('scroll', refreshQuoteDetailBounds);
-    }
+    addBookmarkGlobalBinder(() => {
+        const controller = new AbortController();
+        const { signal } = controller;
+        window.addEventListener('resize', refreshQuoteDetailBounds, { signal });
+        window.addEventListener('orientationchange', refreshQuoteDetailBounds, { signal });
+        window.visualViewport?.addEventListener?.('resize', refreshQuoteDetailBounds, { signal });
+        window.visualViewport?.addEventListener?.('scroll', refreshQuoteDetailBounds, { signal });
+        return () => controller.abort();
+    });
 
     function syncBookmarkAfterDelete(quote) {
         // 只重算“这条收藏所在的楼层”，不再顺带把整场聊天扫一遍。
@@ -4889,65 +5106,74 @@ function setArchiveRenderLimit(value) {
         clearSelection();
     }
 
-    document.addEventListener('mouseup', (event) => {
-        if (event.target?.closest?.('#quote-selection-btn')) return;
-        // 等浏览器把选区落定后再取，否则拿到的是上一帧的空选区
-        scheduleSelectionCheck(10);
-    });
-
-    document.addEventListener('touchend', (event) => {
-        if (event.target?.closest?.('#quote-selection-btn')) return;
-        scheduleSelectionCheck(90);
-    });
-
-    // 右键时如果已经有选区，也把按钮放出来（原生菜单不受影响）
-    document.addEventListener('contextmenu', (event) => {
-        if (event.target?.closest?.('#quote-selection-btn')) return;
-        scheduleSelectionCheck(10);
-    });
-
-    document.addEventListener('selectionchange', () => {
-        const selection = window.getSelection();
-        if (!selection || selection.isCollapsed) {
-            hideSelectionBtn();
-            return;
-        }
-
-        // 手机上拖动选区手柄时没有 mouseup/touchend，按钮要跟着选区重新贴位
-        if (!selectionBtn.classList.contains('show')) return;
-        clearTimeout(selectionCheckTimer);
-        selectionCheckTimer = setTimeout(() => {
-            if (isQuoteUiVisible()) {
-                hideSelectionBtn({ clear: true });
-                return;
-            }
-            const payload = captureSelection();
-            if (payload) showSelectionBtn(payload);
-        }, 80);
-    });
-
-    document.addEventListener('mousedown', (event) => {
-        if (event.target?.closest?.('#quote-selection-btn')) return;
-        hideSelectionBtn({ clear: true });
-    });
-
-    // 滚动时按钮跟着选区走，而不是直接消失（手机上选区常伴随小幅滚动）
     let selectionScrollTimer = 0;
-    document.addEventListener('scroll', () => {
-        if (!selectionBtn.classList.contains('show')) return;
-        clearTimeout(selectionScrollTimer);
-        selectionScrollTimer = setTimeout(() => {
+
+    // 选区 / 划词收藏的全局监听：跟随书签功能开关一起挂载与摘除
+    addBookmarkGlobalBinder(() => {
+        const controller = new AbortController();
+        const { signal } = controller;
+
+        document.addEventListener('mouseup', (event) => {
+            if (event.target?.closest?.('#quote-selection-btn')) return;
+            // 等浏览器把选区落定后再取，否则拿到的是上一帧的空选区
+            scheduleSelectionCheck(10);
+        }, { signal });
+
+        document.addEventListener('touchend', (event) => {
+            if (event.target?.closest?.('#quote-selection-btn')) return;
+            scheduleSelectionCheck(90);
+        }, { signal });
+
+        // 右键时如果已经有选区，也把按钮放出来（原生菜单不受影响）
+        document.addEventListener('contextmenu', (event) => {
+            if (event.target?.closest?.('#quote-selection-btn')) return;
+            scheduleSelectionCheck(10);
+        }, { signal });
+
+        document.addEventListener('selectionchange', () => {
             const selection = window.getSelection();
             if (!selection || selection.isCollapsed) {
-                hideSelectionBtn({ clear: true });
+                hideSelectionBtn();
                 return;
             }
-            showSelectionBtn(captureSelection());
-        }, 120);
-    }, true);
 
-    window.addEventListener('resize', () => hideSelectionBtn({ clear: true }));
-    window.addEventListener('orientationchange', () => hideSelectionBtn({ clear: true }));
+            // 手机上拖动选区手柄时没有 mouseup/touchend，按钮要跟着选区重新贴位
+            if (!selectionBtn.classList.contains('show')) return;
+            clearTimeout(selectionCheckTimer);
+            selectionCheckTimer = setTimeout(() => {
+                if (isQuoteUiVisible()) {
+                    hideSelectionBtn({ clear: true });
+                    return;
+                }
+                const payload = captureSelection();
+                if (payload) showSelectionBtn(payload);
+            }, 80);
+        }, { signal });
+
+        document.addEventListener('mousedown', (event) => {
+            if (event.target?.closest?.('#quote-selection-btn')) return;
+            hideSelectionBtn({ clear: true });
+        }, { signal });
+
+        // 滚动时按钮跟着选区走，而不是直接消失（手机上选区常伴随小幅滚动）
+        document.addEventListener('scroll', () => {
+            if (!selectionBtn.classList.contains('show')) return;
+            clearTimeout(selectionScrollTimer);
+            selectionScrollTimer = setTimeout(() => {
+                const selection = window.getSelection();
+                if (!selection || selection.isCollapsed) {
+                    hideSelectionBtn({ clear: true });
+                    return;
+                }
+                showSelectionBtn(captureSelection());
+            }, 120);
+        }, { capture: true, signal });
+
+        window.addEventListener('resize', () => hideSelectionBtn({ clear: true }), { signal });
+        window.addEventListener('orientationchange', () => hideSelectionBtn({ clear: true }), { signal });
+
+        return () => controller.abort();
+    });
 
     // 鼠标按下按钮时不要丢掉选区；触屏的选区清空无所谓，文字已经存在 payload 里
     selectionBtn.addEventListener('pointerdown', (event) => {
@@ -4979,7 +5205,7 @@ function setArchiveRenderLimit(value) {
         return null;
     }
 
-    document.addEventListener('click', (event) => {
+    function handleQuoteTextClick(event) {
         // 新版：正文里没有 span，按“点击坐标落在哪个 Range 里”反查。
         // 这样既能点划线选中，又不需要往正文塞任何节点。
         if (highlightMode) {
@@ -5053,10 +5279,16 @@ function setArchiveRenderLimit(value) {
 
         // mousedown/mouseup 会先把按钮藏起来，这一轮事件收尾后再把它摆出来
         scheduleSelectionCheck(20);
-    }, true);
+    }
+
+    addBookmarkGlobalBinder(() => {
+        const controller = new AbortController();
+        document.addEventListener('click', handleQuoteTextClick, { capture: true, signal: controller.signal });
+        return () => controller.abort();
+    });
 
     // 4. 全局事件委托（确保点击生效）
-    document.body.addEventListener('click', (e) => {
+    function handleBookmarkButtonClick(e) {
         const btn = e.target.closest('.mes-bookmark-btn');
         if (!btn) return;
 
@@ -5122,6 +5354,12 @@ function setArchiveRenderLimit(value) {
         saveQuotes();
         renderQuotes();
         scheduleMessageSync(mes);
+    }
+
+    addBookmarkGlobalBinder(() => {
+        const controller = new AbortController();
+        document.body.addEventListener('click', handleBookmarkButtonClick, { signal: controller.signal });
+        return () => controller.abort();
     });
 
     // 5. 悬浮窗事件
@@ -5162,7 +5400,7 @@ function setArchiveRenderLimit(value) {
         detailOverlay.classList.remove('show');
     });
 
-    document.addEventListener('keydown', (event) => {
+    function handleBookmarkEscape(event) {
         if (event.key !== 'Escape') return;
 
         if (isQuoteDetailOpen()) {
@@ -5171,6 +5409,12 @@ function setArchiveRenderLimit(value) {
         }
 
         if (overlay.classList.contains('show')) closeQuotePanel();
+    }
+
+    addBookmarkGlobalBinder(() => {
+        const controller = new AbortController();
+        document.addEventListener('keydown', handleBookmarkEscape, { signal: controller.signal });
+        return () => controller.abort();
     });
 
     // 6. 拖拽逻辑（悬浮按钮位置保持设备本地记忆，不参与云端同步）
@@ -5612,6 +5856,12 @@ function setArchiveRenderLimit(value) {
 
         injectPlotIndexStyle();
 
+        // 每次创建浮层都换一个 controller：关闭剧情索引时一次性摘掉窗口 / 文档监听，
+        // 重新开启再建新浮层时不会留下上一轮的监听。
+        plotLayerAbort?.abort();
+        plotLayerAbort = new AbortController();
+        const layerSignal = plotLayerAbort.signal;
+
         const overlay = document.createElement('div');
         overlay.id = 'plot-index-overlay';
         overlay.setAttribute('role', 'dialog');
@@ -5699,18 +5949,18 @@ function setArchiveRenderLimit(value) {
 
         window.addEventListener('resize', () => {
             if (overlay.classList.contains('show')) renderPlotWindow(true);
-        });
+        }, { signal: layerSignal });
         if (window.visualViewport && typeof window.visualViewport.addEventListener === 'function') {
             window.visualViewport.addEventListener('resize', () => {
                 if (overlay.classList.contains('show')) renderPlotWindow(true);
-            });
+            }, { signal: layerSignal });
         }
 
         document.addEventListener('keydown', (event) => {
             if (event.key !== 'Escape' || !overlay.classList.contains('show')) return;
             event.preventDefault();
             closePlotIndex();
-        });
+        }, { signal: layerSignal });
 
         return overlay;
     }
@@ -6212,23 +6462,201 @@ function setArchiveRenderLimit(value) {
     function initPlotIndex() {
         injectPlotIndexStyle();
 
+        plotInitObserver?.disconnect();
+        plotInitObserver = null;
+        if (plotInitTimer) {
+            clearTimeout(plotInitTimer);
+            plotInitTimer = 0;
+        }
+
         if (installPlotIndexWandButton()) return;
 
         // 扩展加载时魔杖菜单可能还没注入，等它出现后补按钮
         const observer = new MutationObserver(() => {
-            if (installPlotIndexWandButton()) observer.disconnect();
+            if (installPlotIndexWandButton()) {
+                observer.disconnect();
+                if (plotInitObserver === observer) plotInitObserver = null;
+            }
         });
+        plotInitObserver = observer;
         observer.observe(document.body, { childList: true, subtree: true });
-        setTimeout(() => observer.disconnect(), 15000);
+        plotInitTimer = setTimeout(() => {
+            observer.disconnect();
+            if (plotInitObserver === observer) plotInitObserver = null;
+            plotInitTimer = 0;
+        }, 15000);
     }
 
-    initPlotIndex();
+    // ==================================================
+    // 剧情索引生命周期
+    // ==================================================
 
-    // 7. 启动同步引擎：事件驱动 + 只处理可见消息，不再有每秒全量扫描
-    startQuoteRuntime();
+    function startPlotIndex() {
+        if (plotIndexStarted) return;
+        plotIndexStarted = true;
+        initPlotIndex();
+    }
+
+    function stopPlotIndex() {
+        if (!plotIndexStarted) return;
+        plotIndexStarted = false;
+
+        plotInitObserver?.disconnect();
+        plotInitObserver = null;
+        if (plotInitTimer) {
+            clearTimeout(plotInitTimer);
+            plotInitTimer = 0;
+        }
+
+        // 隐藏入口
+        document.getElementById('plot-index-wand-button')?.remove();
+
+        // 收起浮层并清理它的监听 / 引用；下次开启会重新建一层
+        closePlotIndex();
+        plotLayerAbort?.abort();
+        plotLayerAbort = null;
+
+        plotIndex.overlay?.remove();
+        plotIndex.overlay = null;
+        plotIndex.scroll = null;
+        plotIndex.spacer = null;
+        plotIndex.windowEl = null;
+        plotIndex.empty = null;
+        plotIndex.count = null;
+        plotIndex.closeBtn = null;
+        plotIndex.searchBar = null;
+        plotIndex.searchInput = null;
+        plotIndex.searchReset = null;
+        plotIndex.searchResults = null;
+        document.body.classList.remove('plot-index-open');
+    }
+
+    // ==================================================
+    // 书签收藏生命周期
+    // ==================================================
+
+    function setBookmarkUiHidden(hidden) {
+        document.body?.classList.toggle('sa-bookmark-off', hidden);
+        if (hidden) hideSelectionBtn({ clear: true });
+    }
+
+    function startBookmark() {
+        if (bookmarkStarted) return;
+        bookmarkStarted = true;
+
+        setBookmarkUiHidden(false);
+        bindChatRenameListener();
+        bindBookmarkGlobalListeners();
+        startQuoteRuntime();
+        startExportModule();
+    }
+
+    function stopBookmark() {
+        if (!bookmarkStarted) return;
+        bookmarkStarted = false;
+
+        // 先收起界面，再摘掉监听 / Observer / 定时器
+        closeQuotePanel();
+        hideSelectionBtn({ clear: true });
+        clearTimeout(quoteSearchTimer);
+        clearTimeout(selectionCheckTimer);
+        clearTimeout(selectionScrollTimer);
+
+        unbindBookmarkGlobalListeners();
+        stopQuoteRuntime();
+
+        if (syncFrame) {
+            try { cancelAnimationFrame(syncFrame); } catch (error) { /* 忽略 */ }
+            syncFrame = 0;
+        }
+        dirtyMessages.clear();
+        forcedMessages.clear();
+        visibleMessages.clear();
+        syncedMessages.clear();
+        messageSyncState = new WeakMap();
+
+        // 去掉已经注入到聊天里的书签按钮和下划线；收藏数据本身不动
+        document.querySelectorAll('#chat .mes-bookmark-btn').forEach(btn => btn.remove());
+        clearAllUnderlines();
+
+        setBookmarkUiHidden(true);
+        stopExportModule();
+    }
+
+    // 初始可见性：书签功能关闭时，入口在加载阶段就保持隐藏，
+    // 不必等开关回调（此时同步引擎本来也还没启动）。
+    if (!readFeatureSettings().bookmarkEnabled) setBookmarkUiHidden(true);
+
+    return {
+        startBookmark,
+        stopBookmark,
+        startPlotIndex,
+        stopPlotIndex,
+        isBookmarkRunning: () => bookmarkStarted,
+        isPlotRunning: () => plotIndexStarted,
+    };
 })();
 
-// 卡片导出（独立文件 export.js，只做附加，不改动上面的任何逻辑）
-import('./export.js').catch(error => {
-    console.error('[ST-档案馆] 卡片导出模块加载失败', error);
-});
+// ==================================================
+// 功能开关：导出模块 + 初始化 / 运行时切换
+// --------------------------------------------------
+// 三个开关互相独立：
+//   · 首页 → homeArchive.start() / stop()
+//   · 书签 → quoteArchive.startBookmark() / stopBookmark()
+//   · 索引 → quoteArchive.startPlotIndex() / stopPlotIndex()
+// export.js 是书签的附加功能，跟随书签开关，不单独设开关。
+// ==================================================
+
+let exportModuleLoaded = false;
+
+function startExportModule() {
+    if (exportModuleLoaded) {
+        globalThis.STArchiveExport?.start?.();
+        return;
+    }
+
+    import('./export.js')
+        .then(() => {
+            exportModuleLoaded = true;
+            // 加载期间用户可能已经又关掉了书签：以当前状态为准
+            if (quoteArchive.isBookmarkRunning()) globalThis.STArchiveExport?.start?.();
+            else globalThis.STArchiveExport?.stop?.();
+        })
+        .catch(error => {
+            console.error('[ST-档案馆] 卡片导出模块加载失败', error);
+        });
+}
+
+function stopExportModule() {
+    try {
+        globalThis.STArchiveExport?.stop?.();
+    } catch (error) {
+        console.warn('[ST-档案馆] 关闭卡片导出模块失败', error);
+    }
+}
+
+(function initFeatureSwitches() {
+    let enabled = readFeatureSettings();
+
+    function applyFeatureSettings() {
+        try {
+            if (enabled.homeEnabled) homeArchive.start();
+            else homeArchive.stop();
+
+            if (enabled.bookmarkEnabled) quoteArchive.startBookmark();
+            else quoteArchive.stopBookmark();
+
+            if (enabled.plotIndexEnabled) quoteArchive.startPlotIndex();
+            else quoteArchive.stopPlotIndex();
+        } catch (error) {
+            console.warn('[ST-档案馆] 应用功能开关失败', error);
+        }
+    }
+
+    applyFeatureSettings();
+
+    onFeatureSettingsChange(next => {
+        enabled = next;
+        applyFeatureSettings();
+    });
+})();

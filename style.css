@@ -103,21 +103,24 @@
 
 /* ==================================================
    首页档案馆重构 (Welcome Page)
+   以下规则只在首页功能开启（body.sa-home-active）时生效；
+   关闭首页后会原样露出酒馆原生欢迎页与最近聊天列表。
    ================================================== */
-body:has(#chat .welcomePanel) #top-bar { display: none !important; }
-body:has(#chat .welcomePanel) #chat > div.mes[type="assistant_message"],
-body:has(#chat .welcomePanel) #chat > div.mes[mesid="0"][ch_name="Assistant"] { display: none !important; }
-#chat .welcomePanel { background: transparent !important; border: none !important; box-shadow: none !important; padding: 0 !important; max-width: 850px !important; margin: 0 auto !important; display: flex !important; flex-direction: column !important; align-items: center !important; padding-top: 8vh !important; }
-.welcomeHeader, .welcomeHeaderTitle { display: none !important; }
-.welcomeRecent { width: 100% !important; }
+body.sa-home-active:has(#chat .welcomePanel) #top-bar { display: none !important; }
+body.sa-home-active:has(#chat .welcomePanel) #chat > div.mes[type="assistant_message"],
+body.sa-home-active:has(#chat .welcomePanel) #chat > div.mes[mesid="0"][ch_name="Assistant"] { display: none !important; }
+body.sa-home-active #chat .welcomePanel { background: transparent !important; border: none !important; box-shadow: none !important; padding: 0 !important; max-width: 850px !important; margin: 0 auto !important; display: flex !important; flex-direction: column !important; align-items: center !important; padding-top: 8vh !important; }
+body.sa-home-active .welcomeHeader,
+body.sa-home-active .welcomeHeaderTitle { display: none !important; }
+body.sa-home-active .welcomeRecent { width: 100% !important; }
 
 /* 🚨 防闪屏：原生最近聊天列表在“第一次绘制”时就必须不可见。
    数据依旧从这些节点里读，只是不给它露脸的机会——进入酒馆、关闭聊天时
    都不会先闪一下黑白分明的原生首页，等档案馆重建完再自然出现。 */
-#chat .welcomePanel .recentChatList { display: none !important; }
+body.sa-home-active #chat .welcomePanel .recentChatList { display: none !important; }
 
-.welcomeRecent::before { content: "档 案 馆"; display: block; text-align: center; font-size: 24px; letter-spacing: 15px; color: var(--sa-accent-deep, #8b3a3a); font-weight: 600; font-family: 'Noto Serif SC', 'SimSun', serif; margin-bottom: 6px; text-shadow: 0 0 10px rgba(139, 58, 58, 0.1); white-space: nowrap; }
-.welcomeRecent::after { content: "C O N F I D E N T I A L   A R C H I V E"; display: block; text-align: center; font-size: clamp(7px, 2vw, 10px); letter-spacing: 3px; color: #888888; font-family: 'Courier New', Courier, monospace; margin-bottom: 15px; text-transform: uppercase; white-space: nowrap; overflow: hidden; }
+body.sa-home-active .welcomeRecent::before { content: "档 案 馆"; display: block; text-align: center; font-size: 24px; letter-spacing: 15px; color: var(--sa-accent-deep, #8b3a3a); font-weight: 600; font-family: 'Noto Serif SC', 'SimSun', serif; margin-bottom: 6px; text-shadow: 0 0 10px rgba(139, 58, 58, 0.1); white-space: nowrap; }
+body.sa-home-active .welcomeRecent::after { content: "C O N F I D E N T I A L   A R C H I V E"; display: block; text-align: center; font-size: clamp(7px, 2vw, 10px); letter-spacing: 3px; color: #888888; font-family: 'Courier New', Courier, monospace; margin-bottom: 15px; text-transform: uppercase; white-space: nowrap; overflow: hidden; }
 
 .archive-limit {
     display: block;
@@ -745,4 +748,15 @@ body.sa-archive-fallback .welcomeRecent::after {
 body.sa-archive-fallback .welcomePanel.recentHidden .welcomeRecent,
 body.sa-archive-fallback .welcomePanel.recentHidden .recentChatsTitle {
     display: block !important;
+}
+
+/* ==================================================
+   功能开关：书签收藏关闭时隐藏入口
+   只隐藏入口，不删除任何 DOM 数据之外的东西；书签数据始终保留，
+   重新开启（移除 body.sa-bookmark-off）后入口与导出功能自动恢复。
+   ================================================== */
+body.sa-bookmark-off #quote-fab,
+body.sa-bookmark-off #quote-selection-btn {
+    display: none !important;
+    pointer-events: none !important;
 }

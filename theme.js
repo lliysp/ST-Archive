@@ -120,6 +120,88 @@ function saveTheme(theme) {
     }
 }
 
+// ============================================================
+// 功能开关（首页 / 剧情索引 / 书签收藏）
+// ------------------------------------------------------------
+// 配置写在 extension_settings["ST-Archive"]：
+//   { homeEnabled: true, plotIndexEnabled: true, bookmarkEnabled: true }
+// 老用户的配置里没有这些字段（或值非法）时一律按 true 处理，
+// 保证升级后默认体验与之前完全一致。
+// ============================================================
+
+const FEATURE_KEY = 'ST-Archive';
+
+const FEATURE_DEFAULTS = Object.freeze({
+    homeEnabled: true,
+    plotIndexEnabled: true,
+    bookmarkEnabled: true,
+});
+
+const FEATURE_KEYS = Object.keys(FEATURE_DEFAULTS);
+
+const featureListeners = new Set();
+let featurePanelSync = null;
+
+function readFeatureStore() {
+    const ctx = getThemeContext();
+    const raw = ctx?.extensionSettings?.[FEATURE_KEY];
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+}
+
+export function readFeatureSettings() {
+    const settings = { ...FEATURE_DEFAULTS };
+    const raw = readFeatureStore();
+    if (!raw) return settings;
+
+    FEATURE_KEYS.forEach(key => {
+        // 只认真正的布尔值；缺失 / null / 字符串等一律回落到默认 true
+        if (typeof raw[key] === 'boolean') settings[key] = raw[key];
+    });
+    return settings;
+}
+
+export function saveFeatureSettings(patch) {
+    const next = readFeatureSettings();
+    if (patch && typeof patch === 'object') {
+        FEATURE_KEYS.forEach(key => {
+            if (typeof patch[key] === 'boolean') next[key] = patch[key];
+        });
+    }
+
+    const ctx = getThemeContext();
+    if (ctx?.extensionSettings) {
+        // 保留同一命名空间下的其它字段，避免覆盖未来版本写入的配置
+        const stored = { ...(readFeatureStore() || {}) };
+        FEATURE_KEYS.forEach(key => {
+            stored[key] = next[key];
+        });
+        ctx.extensionSettings[FEATURE_KEY] = stored;
+        try {
+            ctx.saveSettingsDebounced?.();
+        } catch (error) {
+            console.warn('[ST-档案馆·功能] 保存功能开关失败', error);
+        }
+    }
+
+    featureListeners.forEach(listener => {
+        try {
+            listener({ ...next });
+        } catch (error) {
+            console.warn('[ST-档案馆·功能] 应用功能开关失败', error);
+        }
+    });
+
+    if (typeof featurePanelSync === 'function') featurePanelSync();
+
+    return next;
+}
+
+export function onFeatureSettingsChange(listener) {
+    if (typeof listener !== 'function') return () => {};
+    featureListeners.add(listener);
+    return () => featureListeners.delete(listener);
+}
+
 /**
  * 由三个主色派生出全部色阶。
  * 三个主色都等于默认值时，直接返回插件原本的写死色，保证零视觉变化。
@@ -257,6 +339,24 @@ function settingsStyle() {
         #sa-theme-settings .sa-theme-footer {
             display: flex; align-items: center; gap: 8px; margin-top: 10px;
         }
+        /* 功能开关：并进同一个外观抽屉，紧跟在配色设置后面 */
+        #sa-theme-settings .sa-feature-sep {
+            margin: 13px 0 11px;
+            border-top: 1px dashed rgba(var(--sa-ink-rgb, 74, 74, 74), 0.25);
+        }
+        #sa-theme-settings .sa-feature-title {
+            margin: 0 0 6px; font-size: 12px; letter-spacing: 1px; opacity: .7;
+        }
+        #sa-theme-settings .sa-feature-row {
+            display: flex; align-items: center; gap: 8px;
+            margin: 7px 0; font-size: 13px; cursor: pointer;
+        }
+        #sa-theme-settings .sa-feature-row input[type="checkbox"] {
+            flex: 0 0 auto; width: 15px; height: 15px; margin: 0;
+            cursor: pointer; accent-color: var(--sa-accent, #a45050);
+        }
+        #sa-theme-settings .sa-feature-name { min-width: 34px; opacity: .85; }
+        #sa-theme-settings .sa-feature-desc { font-size: 11px; opacity: .5; }
     `;
     document.head.appendChild(style);
 }
@@ -281,7 +381,7 @@ function buildSettingsPanel() {
     wrap.innerHTML = `
         <div class="inline-drawer">
             <div class="inline-drawer-toggle inline-drawer-header">
-                <b>ST-档案馆 · 外观</b>
+                <b>ST-档案馆</b>
                 <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
             </div>
             <div class="inline-drawer-content">
@@ -307,6 +407,24 @@ function buildSettingsPanel() {
                 </div>
                 <div class="sa-theme-warn" hidden></div>
                 <p class="sa-theme-hint">强调色作用于所有暗红元素；纸色 / 墨色只作用于导出浮层与导出卡片 —— 拾遗面板、详情弹窗这些半透明的底保持跟随酒馆主题，不受影响。</p>
+                <div class="sa-feature-sep"></div>
+                <div class="sa-feature-title">功能开关</div>
+                <label class="sa-feature-row">
+                    <input type="checkbox" data-feature="homeEnabled">
+                    <span class="sa-feature-name">首页</span>
+                    <span class="sa-feature-desc">接管最近聊天列表</span>
+                </label>
+                <label class="sa-feature-row">
+                    <input type="checkbox" data-feature="plotIndexEnabled">
+                    <span class="sa-feature-name">索引</span>
+                    <span class="sa-feature-desc">魔杖菜单 · 剧情索引</span>
+                </label>
+                <label class="sa-feature-row">
+                    <input type="checkbox" data-feature="bookmarkEnabled">
+                    <span class="sa-feature-name">书签</span>
+                    <span class="sa-feature-desc">拾遗 · 收藏 · 导出</span>
+                </label>
+                <p class="sa-theme-hint">关闭后立即生效；已有书签不会删除，重新开启后自动恢复。</p>
             </div>
         </div>
     `;
@@ -390,6 +508,26 @@ function buildSettingsPanel() {
     }
 
     syncPanel();
+
+    // ---- 功能开关（与外观共用同一个抽屉）----
+    const featureInputs = Array.from(wrap.querySelectorAll('input[data-feature]'));
+
+    const syncFeatures = () => {
+        const settings = readFeatureSettings();
+        featureInputs.forEach(input => {
+            const enabled = settings[input.dataset.feature] !== false;
+            if (input.checked !== enabled) input.checked = enabled;
+        });
+    };
+
+    featureInputs.forEach(input => {
+        input.addEventListener('change', () => {
+            saveFeatureSettings({ [input.dataset.feature]: input.checked });
+        });
+    });
+
+    featurePanelSync = syncFeatures;
+    syncFeatures();
 }
 
 // ============================================================
@@ -412,4 +550,11 @@ globalThis.STArchiveTheme = Object.freeze({
     read: readTheme,
     apply: applyTheme,
     contrast: contrastRatio,
+});
+
+globalThis.STArchiveFeatures = Object.freeze({
+    DEFAULTS: FEATURE_DEFAULTS,
+    read: readFeatureSettings,
+    save: saveFeatureSettings,
+    onChange: onFeatureSettingsChange,
 });
