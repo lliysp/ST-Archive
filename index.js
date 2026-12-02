@@ -5522,6 +5522,8 @@ const quoteArchive = (function () {
     const PLOT_HIT_MAX_LEAD = 16;
     const PLOT_SEARCH_BUDGET_MS = 8;
     const PLOT_SEARCH_BATCH_MAX = 40;
+    const PLOT_SEARCH_PLACEHOLDER = 'Search this chat...';
+    const PLOT_FLOOR_PLACEHOLDER = '输入楼层号，点击结果跳转...';
 
     const plotIndex = {
         overlay: null,
@@ -5534,6 +5536,7 @@ const quoteArchive = (function () {
         searchBar: null,
         searchInput: null,
         searchReset: null,
+        searchFloorToggle: null,
         searchResults: null,
         chat: null,
         cache: new Map(),
@@ -5545,6 +5548,7 @@ const quoteArchive = (function () {
         returnFocus: null,
         search: {
             active: false,
+            floorMode: false,
             keyword: '',
             regex: null,
             generation: 0,
@@ -5668,6 +5672,35 @@ const quoteArchive = (function () {
             }
             .plot-index-search-box:focus-within {
                 border-bottom-color: rgba(var(--sa-accent-rgb, 164, 80, 80), 0.6);
+            }
+            .plot-index-floor-toggle {
+                flex: 0 0 auto;
+                appearance: none; -webkit-appearance: none;
+                height: 100%;
+                min-width: 24px;
+                padding: 0 4px;
+                border: 0;
+                border-radius: 3px;
+                background: transparent;
+                color: rgba(var(--sa-accent-rgb, 164, 80, 80), 0.62);
+                font-family: 'Courier New', Courier, monospace;
+                font-size: 13px;
+                font-weight: 600;
+                line-height: 1;
+                cursor: pointer;
+                transition: color 0.2s, background 0.2s;
+            }
+            .plot-index-floor-toggle:hover {
+                color: var(--sa-accent, #a45050);
+                background: rgba(var(--sa-accent-rgb, 164, 80, 80), 0.08);
+            }
+            .plot-index-floor-toggle.is-active {
+                color: var(--sa-accent-bright, #b24747);
+                background: rgba(var(--sa-accent-rgb, 164, 80, 80), 0.16);
+            }
+            .plot-index-floor-toggle:focus-visible {
+                outline: 1px solid rgba(var(--sa-accent-rgb, 164, 80, 80), 0.6);
+                outline-offset: 1px;
             }
             .plot-index-search-reset {
                 flex: 0 0 auto;
@@ -5838,6 +5871,7 @@ const quoteArchive = (function () {
                 #plot-index-count { font-size: 9px; }
                 #plot-index-searchbar { width: 94vw; padding: 6px 18px 8px; }
                 .plot-index-search-input { padding: 0 6px; font-size: 10px; }
+                .plot-index-floor-toggle { min-width: 22px; padding: 0 3px; font-size: 12px; }
                 #plot-index-spacer { width: 94vw; }
                 #plot-index-search-results { width: 94vw; }
                 .plot-index-item { padding: 4px 4px; }
@@ -5876,6 +5910,7 @@ const quoteArchive = (function () {
                 </div>
                 <div id="plot-index-searchbar">
                     <div class="plot-index-search-box">
+                        <button type="button" id="plot-index-floor-toggle" class="plot-index-floor-toggle" title="切换到楼层搜索" aria-label="切换到楼层搜索" aria-pressed="false">#</button>
                         <input id="plot-index-search-input" class="plot-index-search-input" type="text" placeholder="Search this chat..." aria-label="搜索剧情索引">
                         <button type="button" id="plot-index-search-reset" class="plot-index-search-reset" title="清空搜索" aria-label="清空搜索"><i class="fa-solid fa-rotate-left"></i></button>
                     </div>
@@ -5901,13 +5936,29 @@ const quoteArchive = (function () {
         plotIndex.searchBar = overlay.querySelector('#plot-index-searchbar');
         plotIndex.searchInput = overlay.querySelector('#plot-index-search-input');
         plotIndex.searchReset = overlay.querySelector('#plot-index-search-reset');
+        plotIndex.searchFloorToggle = overlay.querySelector('#plot-index-floor-toggle');
         plotIndex.searchResults = overlay.querySelector('#plot-index-search-results');
 
         plotIndex.closeBtn.addEventListener('click', closePlotIndex);
 
+        plotIndex.searchFloorToggle.addEventListener('click', () => {
+            setPlotFloorMode(!plotIndex.search.floorMode, true);
+        });
+
         plotIndex.searchInput.addEventListener('input', () => {
             const search = plotIndex.search;
             clearTimeout(search.inputTimer);
+            search.inputTimer = 0;
+
+            if (search.floorMode) {
+                // 楼层模式只生成一条匹配结果，点击结果才跳转。
+                search.inputTimer = setTimeout(() => {
+                    search.inputTimer = 0;
+                    renderPlotFloorResult(plotIndex.searchInput.value);
+                }, 160);
+                return;
+            }
+
             search.inputTimer = setTimeout(() => {
                 search.inputTimer = 0;
                 beginPlotSearch(plotIndex.searchInput.value);
@@ -5918,11 +5969,18 @@ const quoteArchive = (function () {
             event.preventDefault();
             clearTimeout(plotIndex.search.inputTimer);
             plotIndex.search.inputTimer = 0;
+
+            if (plotIndex.search.floorMode) {
+                renderPlotFloorResult(plotIndex.searchInput.value);
+                return;
+            }
+
             beginPlotSearch(plotIndex.searchInput.value);
         });
         plotIndex.searchReset.addEventListener('click', () => {
             plotIndex.searchInput.value = '';
-            beginPlotSearch('');
+            if (plotIndex.search.floorMode) clearPlotSearch(true);
+            else beginPlotSearch('');
             plotIndex.searchInput.focus({ preventScroll: true });
         });
 
@@ -6278,6 +6336,118 @@ const quoteArchive = (function () {
         }
     }
 
+    function applyPlotSearchModeUi() {
+        const search = plotIndex.search;
+        const floorMode = Boolean(search.floorMode);
+
+        const toggle = plotIndex.searchFloorToggle;
+        if (toggle) {
+            const label = floorMode ? '切换到普通搜索' : '切换到楼层搜索';
+            toggle.classList.toggle('is-active', floorMode);
+            toggle.setAttribute('aria-pressed', floorMode ? 'true' : 'false');
+            toggle.title = label;
+            toggle.setAttribute('aria-label', label);
+        }
+
+        const input = plotIndex.searchInput;
+        if (input) {
+            input.placeholder = floorMode ? PLOT_FLOOR_PLACEHOLDER : PLOT_SEARCH_PLACEHOLDER;
+            input.setAttribute('aria-label', floorMode ? '按楼层号跳转' : '搜索剧情索引');
+            if (floorMode) {
+                input.setAttribute('inputmode', 'numeric');
+                input.setAttribute('enterkeyhint', 'go');
+            } else {
+                input.removeAttribute('inputmode');
+                input.removeAttribute('enterkeyhint');
+            }
+        }
+
+        const reset = plotIndex.searchReset;
+        if (reset) {
+            const label = floorMode ? '清空楼层号' : '清空搜索';
+            reset.title = label;
+            reset.setAttribute('aria-label', label);
+        }
+    }
+
+    function setPlotFloorMode(enabled, focus = false) {
+        const search = plotIndex.search;
+        const next = Boolean(enabled);
+
+        if (search.floorMode !== next) {
+            search.floorMode = next;
+            applyPlotSearchModeUi();
+            // 切换模式时清空输入框和上一模式的结果，避免两种搜索内容混在一起。
+            clearPlotSearch(true);
+        } else {
+            applyPlotSearchModeUi();
+        }
+
+        if (focus && plotIndex.overlay?.classList.contains('show')) {
+            try { plotIndex.searchInput?.focus({ preventScroll: true }); } catch (error) { /* 忽略 */ }
+        }
+    }
+
+    function renderPlotFloorResult(rawValue) {
+        const search = plotIndex.search;
+        if (!search.floorMode || !plotIndex.chat) return false;
+
+        clearTimeout(search.scanTimer);
+        search.scanTimer = 0;
+        search.generation++;
+        search.scanning = false;
+        search.keyword = '';
+        search.regex = null;
+        search.nextIndex = 0;
+        search.matchCount = 0;
+        search.done = true;
+        search.emptyEl?.remove();
+        search.emptyEl = null;
+        removePlotSearchSentinel();
+        plotIndex.searchResults.replaceChildren();
+
+        const raw = String(rawValue || '').trim();
+
+        if (!raw) {
+            search.active = false;
+            plotIndex.searchResults.hidden = true;
+            plotIndex.spacer.hidden = false;
+            plotIndex.scroll.scrollTop = 0;
+            renderPlotWindow(true);
+            return false;
+        }
+
+        search.active = true;
+        plotIndex.spacer.hidden = true;
+        plotIndex.searchResults.hidden = false;
+        plotIndex.scroll.scrollTop = 0;
+
+        const showEmpty = message => {
+            const empty = document.createElement('div');
+            empty.className = 'plot-index-search-empty';
+            empty.textContent = message;
+            plotIndex.searchResults.appendChild(empty);
+            search.emptyEl = empty;
+        };
+
+        if (!/^\d+$/.test(raw)) {
+            showEmpty('请输入纯数字楼层号。');
+            return false;
+        }
+
+        const index = Number(raw);
+        if (!Number.isSafeInteger(index) || index < 0 || index >= plotIndex.chat.length) {
+            showEmpty(`没有第 ${raw} 楼。`);
+            return false;
+        }
+
+        // 只生成匹配的楼层结果，点击这一行才会调用现有 jumpToPlotFloor() 跳转。
+        const data = getPlotPreview(index);
+        plotIndex.searchResults.appendChild(createPlotRow(index, data.preview, data, true));
+        search.matchCount = 1;
+        return true;
+    }
+
     function beginPlotSearch(rawKeyword) {
         if (!plotIndex.chat) return;
 
@@ -6359,6 +6529,8 @@ const quoteArchive = (function () {
         plotIndex.lastEnd = -1;
         plotIndex.returnFocus = document.activeElement;
 
+        plotIndex.search.floorMode = false;
+        applyPlotSearchModeUi();
         clearPlotSearch(false);
 
         plotIndex.count.textContent = `${chat.length} 层`;
@@ -6527,6 +6699,7 @@ const quoteArchive = (function () {
         plotIndex.searchBar = null;
         plotIndex.searchInput = null;
         plotIndex.searchReset = null;
+        plotIndex.searchFloorToggle = null;
         plotIndex.searchResults = null;
         document.body.classList.remove('plot-index-open');
     }
