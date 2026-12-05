@@ -11,6 +11,7 @@
  * ============================================================ */
 
 import { openColorPicker } from './color-picker.js';
+import { startMobileSelect, stopMobileSelect } from './mobile-select.js';
 
 const THEME_KEY = 'st_archive_theme';
 
@@ -106,7 +107,22 @@ function readTheme() {
     const accent = normalizeHex(raw?.accent) || DEFAULT_THEME.accent;
     const paper = normalizeHex(raw?.paper) || DEFAULT_THEME.paper;
     const ink = normalizeHex(raw?.ink) || DEFAULT_THEME.ink;
-    return { accent, paper, ink };
+    // 两个自绘手柄的颜色：留空 = 跟随强调色（改了强调色手柄自动跟着变）
+    const selStart = normalizeHex(raw?.selStart) || '';
+    const selEnd = normalizeHex(raw?.selEnd) || '';
+    return { accent, paper, ink, selStart, selEnd };
+}
+
+/** 把手柄色里"留空跟随强调色"的规则落成实际颜色。 */
+function resolveTheme(theme) {
+    const accent = normalizeHex(theme?.accent) || DEFAULT_THEME.accent;
+    return {
+        accent,
+        paper: normalizeHex(theme?.paper) || DEFAULT_THEME.paper,
+        ink: normalizeHex(theme?.ink) || DEFAULT_THEME.ink,
+        selStart: normalizeHex(theme?.selStart) || accent,
+        selEnd: normalizeHex(theme?.selEnd) || accent,
+    };
 }
 
 function saveTheme(theme) {
@@ -121,10 +137,11 @@ function saveTheme(theme) {
 }
 
 // ============================================================
-// 功能开关（首页 / 剧情索引 / 书签收藏）
+// 功能开关（首页 / 剧情索引 / 书签收藏 / 手机自绘手柄）
 // ------------------------------------------------------------
 // 配置写在 extension_settings["ST-Archive"]：
-//   { homeEnabled: true, plotIndexEnabled: true, bookmarkEnabled: true }
+//   { homeEnabled: true, plotIndexEnabled: true, bookmarkEnabled: true,
+//     mobileSelectionEnabled: true }
 // 老用户的配置里没有这些字段（或值非法）时一律按 true 处理，
 // 保证升级后默认体验与之前完全一致。
 // ============================================================
@@ -135,6 +152,7 @@ const FEATURE_DEFAULTS = Object.freeze({
     homeEnabled: true,
     plotIndexEnabled: true,
     bookmarkEnabled: true,
+    mobileSelectionEnabled: true,
 });
 
 const FEATURE_KEYS = Object.keys(FEATURE_DEFAULTS);
@@ -218,6 +236,8 @@ function deriveTheme(theme) {
         accent,
         paper,
         ink,
+        selStart: normalizeHex(theme.selStart) || accent,
+        selEnd: normalizeHex(theme.selEnd) || accent,
         deep: isDefault ? DEFAULT_THEME.deep : mixHex(accent, '#000000', 0.15),
         bright: isDefault ? DEFAULT_THEME.bright : mixHex(accent, '#ffffff', 0.12),
         paperDeep: isDefault ? DEFAULT_THEME.paperDeep : mixHex(paper, ink, 0.045),
@@ -240,6 +260,11 @@ function applyTheme(theme) {
     set('--sa-ink', derived.ink);
     set('--sa-ink-rgb', rgbTriplet(derived.ink));
     set('--sa-ink-strong', derived.inkStrong);
+    // 两个自绘手柄的颜色（手机划线时那两个圆点）
+    set('--sa-msel-start', derived.selStart);
+    set('--sa-msel-start-rgb', rgbTriplet(derived.selStart));
+    set('--sa-msel-end', derived.selEnd);
+    set('--sa-msel-end-rgb', rgbTriplet(derived.selEnd));
 
     return derived;
 }
@@ -263,26 +288,45 @@ function settingsStyle() {
     const style = document.createElement('style');
     style.id = 'sa-theme-style';
     style.textContent = `
-        #sa-theme-settings .sa-theme-row {
-            display: flex; align-items: center; gap: 8px;
-            margin: 7px 0; font-size: 13px;
+        /* 配色：正方形色卡，一行两个 */
+        #sa-theme-settings .sa-theme-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px 12px;
+            margin: 8px 0 4px;
         }
-        #sa-theme-settings .sa-theme-row > span:first-child {
-            min-width: 52px; opacity: .85;
+        #sa-theme-settings .sa-theme-item {
+            display: flex; align-items: center; gap: 8px; min-width: 0;
         }
         #sa-theme-settings .sa-theme-swatch {
-            width: 46px; height: 24px; padding: 0;
-            border-radius: 4px;
+            flex: 0 0 auto;
+            position: relative;
+            width: 30px; height: 30px; padding: 0;
+            border-radius: 7px;
             border: 1px solid rgba(0, 0, 0, .18);
             box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .35);
             cursor: pointer;
             background: #a45050;
             transition: transform .15s;
         }
+        /* 视觉 30px、可点区域 42px：手机上不至于点空 */
+        #sa-theme-settings .sa-theme-swatch::after {
+            content: '';
+            position: absolute;
+            inset: -6px;
+        }
         #sa-theme-settings .sa-theme-swatch:hover { transform: scale(1.06); }
+        #sa-theme-settings .sa-theme-meta {
+            display: flex; flex-direction: column; gap: 2px;
+            min-width: 0; line-height: 1.25;
+        }
+        #sa-theme-settings .sa-theme-name {
+            font-size: 12px; opacity: .85; white-space: nowrap;
+        }
         #sa-theme-settings .sa-theme-hex {
             font-family: 'Courier New', Courier, monospace;
-            font-size: 11px; opacity: .55; letter-spacing: .5px;
+            font-size: 10px; opacity: .5; letter-spacing: .3px;
+            white-space: nowrap;
         }
         #sa-theme-settings .sa-theme-presets {
             display: flex; flex-wrap: wrap; gap: 7px; margin: 10px 0 8px;
@@ -385,20 +429,42 @@ function buildSettingsPanel() {
                 <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
             </div>
             <div class="inline-drawer-content">
-                <div class="sa-theme-row">
-                    <span>强调色</span>
-                    <button type="button" class="sa-theme-swatch" data-slot="accent" data-label="强调色" aria-label="强调色"></button>
-                    <span class="sa-theme-hex" data-hex="accent"></span>
-                </div>
-                <div class="sa-theme-row">
-                    <span>纸色</span>
-                    <button type="button" class="sa-theme-swatch" data-slot="paper" data-label="纸色" aria-label="纸色"></button>
-                    <span class="sa-theme-hex" data-hex="paper"></span>
-                </div>
-                <div class="sa-theme-row">
-                    <span>墨色</span>
-                    <button type="button" class="sa-theme-swatch" data-slot="ink" data-label="墨色" aria-label="墨色"></button>
-                    <span class="sa-theme-hex" data-hex="ink"></span>
+                <div class="sa-theme-grid">
+                    <div class="sa-theme-item">
+                        <button type="button" class="sa-theme-swatch" data-slot="accent" data-label="强调色" aria-label="强调色"></button>
+                        <div class="sa-theme-meta">
+                            <span class="sa-theme-name">强调色</span>
+                            <span class="sa-theme-hex" data-hex="accent"></span>
+                        </div>
+                    </div>
+                    <div class="sa-theme-item">
+                        <button type="button" class="sa-theme-swatch" data-slot="paper" data-label="纸色" aria-label="纸色"></button>
+                        <div class="sa-theme-meta">
+                            <span class="sa-theme-name">纸色</span>
+                            <span class="sa-theme-hex" data-hex="paper"></span>
+                        </div>
+                    </div>
+                    <div class="sa-theme-item">
+                        <button type="button" class="sa-theme-swatch" data-slot="ink" data-label="墨色" aria-label="墨色"></button>
+                        <div class="sa-theme-meta">
+                            <span class="sa-theme-name">墨色</span>
+                            <span class="sa-theme-hex" data-hex="ink"></span>
+                        </div>
+                    </div>
+                    <div class="sa-theme-item">
+                        <button type="button" class="sa-theme-swatch" data-slot="selStart" data-label="起点手柄" aria-label="起点手柄"></button>
+                        <div class="sa-theme-meta">
+                            <span class="sa-theme-name">起点手柄</span>
+                            <span class="sa-theme-hex" data-hex="selStart"></span>
+                        </div>
+                    </div>
+                    <div class="sa-theme-item">
+                        <button type="button" class="sa-theme-swatch" data-slot="selEnd" data-label="终点手柄" aria-label="终点手柄"></button>
+                        <div class="sa-theme-meta">
+                            <span class="sa-theme-name">终点手柄</span>
+                            <span class="sa-theme-hex" data-hex="selEnd"></span>
+                        </div>
+                    </div>
                 </div>
                 <div class="sa-theme-presets"></div>
                 <div class="sa-theme-preview">
@@ -406,7 +472,7 @@ function buildSettingsPanel() {
                     <em>CONFIDENTIAL</em>
                 </div>
                 <div class="sa-theme-warn" hidden></div>
-                <p class="sa-theme-hint">强调色作用于所有暗红元素；纸色 / 墨色只作用于导出浮层与导出卡片 —— 拾遗面板、详情弹窗这些半透明的底保持跟随酒馆主题，不受影响。</p>
+                <p class="sa-theme-hint">强调色作用于所有暗红元素；纸色 / 墨色只作用于导出浮层与导出卡片 —— 拾遗面板、详情弹窗这些半透明的底保持跟随酒馆主题，不受影响。起点 / 终点手柄是手机划线时选段两端那两个圆点，默认跟随强调色。</p>
                 <div class="sa-feature-sep"></div>
                 <div class="sa-feature-title">功能开关</div>
                 <label class="sa-feature-row">
@@ -424,6 +490,11 @@ function buildSettingsPanel() {
                     <span class="sa-feature-name">书签</span>
                     <span class="sa-feature-desc">拾遗 · 收藏 · 导出</span>
                 </label>
+                <label class="sa-feature-row">
+                    <input type="checkbox" data-feature="mobileSelectionEnabled">
+                    <span class="sa-feature-name">划词</span>
+                    <span class="sa-feature-desc">手机自绘选区手柄</span>
+                </label>
                 <p class="sa-theme-hint">关闭后立即生效；已有书签不会删除，重新开启后自动恢复。</p>
             </div>
         </div>
@@ -437,7 +508,7 @@ function buildSettingsPanel() {
         button.addEventListener('click', () => {
             openColorPicker({
                 title: `${button.dataset.label || slot}`,
-                value: readTheme()[slot],
+                value: resolveTheme(readTheme())[slot],
                 onConfirm: (hex) => {
                     const theme = readTheme();
                     theme[slot] = hex;
@@ -488,7 +559,7 @@ function buildSettingsPanel() {
     });
 
     function syncPanel() {
-        const theme = readTheme();
+        const theme = resolveTheme(readTheme());
         Object.entries(swatches).forEach(([slot, button]) => {
             button.style.background = theme[slot];
         });
@@ -541,6 +612,36 @@ if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', buildSettingsPanel, { once: true });
 } else {
     buildSettingsPanel();
+}
+
+// ============================================================
+// 手机自绘选区手柄：跟着功能开关挂载 / 卸载
+// ------------------------------------------------------------
+// 只有「书签」和「划词」两个开关都开着才接管；具体能不能接管由
+// mobile-select.js 自己判断（粗指针 + CSS Highlight API），这里不重复。
+// ============================================================
+
+let mobileSelectWanted = false;
+
+function syncMobileSelection() {
+    const settings = readFeatureSettings();
+    const want = settings.mobileSelectionEnabled !== false && settings.bookmarkEnabled !== false;
+    if (want === mobileSelectWanted) return;
+    mobileSelectWanted = want;
+    try {
+        if (want) startMobileSelect();
+        else stopMobileSelect();
+    } catch (error) {
+        console.warn('[ST-档案馆·划词] 切换自绘手柄失败', error);
+    }
+}
+
+onFeatureSettingsChange(syncMobileSelection);
+// 首次挂载要等 DOM 就位（模块要往 body 挂圆点）
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', syncMobileSelection, { once: true });
+} else {
+    syncMobileSelection();
 }
 
 // 调试用
