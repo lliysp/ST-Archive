@@ -273,26 +273,74 @@ function clearHighlight() {
 // 圆点定位
 // ============================================================
 
-function overChat(x, y) {
+/**
+ * 圆点该不该显示。
+ *
+ * 只认两种"看不见"：
+ *   · 出屏 —— elementFromPoint 返回 null，本来也画不出来；
+ *   · 被我们自己的浮层（拾遗面板 / 详情弹窗 / 原生 dialog）明确盖住。
+ *
+ * 其它情况一律显示。早期版本要求"命中元素必须在 #chat 里"，太严：
+ * 端点贴着聊天区边缘、或者长按后布局还没稳时就会误判成遮挡，
+ * 于是圆点要等下一次事件才出现（表现就是延迟半秒到一秒）。
+ */
+const OCCLUDER_SELECTOR = '#quote-overlay, #quote-panel, #quote-detail-overlay, dialog[open]';
+
+function isOccluded(x, y) {
+    let hit = null;
     try {
-        const hit = document.elementFromPoint(x, y);
-        if (!hit) return false;
-        const chat = document.getElementById('chat');
-        return !!chat && (chat === hit || chat.contains(hit));
+        hit = document.elementFromPoint(x, y);
     } catch (error) {
-        return true;
+        return false;               // 查不了就当没被挡
+    }
+    if (!hit) return true;          // 出屏
+    try {
+        return Boolean(hit.closest(OCCLUDER_SELECTOR));
+    } catch (error) {
+        return false;
     }
 }
 
 function place(dot, pos) {
     if (!dot) return;
-    if (!pos || !overChat(pos.x, pos.y)) {
+    if (!pos || isOccluded(pos.x, pos.y)) {
         dot.style.display = 'none';
         return;
     }
     dot.style.left = `${Math.round(pos.x)}px`;
     dot.style.top = `${Math.round(pos.y)}px`;
     dot.style.display = 'block';
+}
+
+// ---- 算不出圆点时的补算（最多两次，只在失败时挂定时器） ----
+const DOTS_RETRY_DELAYS = [150, 400];
+let dotsRetryTimer = 0;
+let dotsRetryStep = 0;
+
+function anyDotVisible() {
+    return (dotStart && dotStart.style.display !== 'none')
+        || (dotEnd && dotEnd.style.display !== 'none');
+}
+
+function clearDotsRetry() {
+    if (dotsRetryTimer) {
+        clearTimeout(dotsRetryTimer);
+        dotsRetryTimer = 0;
+    }
+    dotsRetryStep = 0;
+}
+
+function scheduleDotsRetry() {
+    if (dotsRetryTimer) return;
+    if (dotsRetryStep >= DOTS_RETRY_DELAYS.length) return;
+    const delay = DOTS_RETRY_DELAYS[dotsRetryStep];
+    dotsRetryTimer = setTimeout(() => {
+        dotsRetryTimer = 0;
+        dotsRetryStep += 1;
+        if (!started || drag || !activeRange) return;
+        updateDots();
+        if (!anyDotVisible()) scheduleDotsRetry();
+    }, delay);
 }
 
 function updateDots() {
@@ -321,6 +369,8 @@ function updateDots() {
     if (!first || !last) {
         dotPos = { start: null, end: null };
         hideDots();
+        // 选区刚建立时布局可能还没更新，过一会儿再算一次
+        if (!drag) scheduleDotsRetry();
         return;
     }
 
@@ -336,6 +386,9 @@ function updateDots() {
     // dotPos 还留着，于是"被遮挡/出屏"的圆点照样会在 48px 内吃掉点击。
     if (dotStart && dotStart.style.display === 'none') dotPos.start = null;
     if (dotEnd && dotEnd.style.display === 'none') dotPos.end = null;
+
+    if (anyDotVisible()) clearDotsRetry();
+    else if (!drag) scheduleDotsRetry();
 }
 
 function hideDots() {
@@ -912,6 +965,7 @@ function detach() {
         touchMoveAbort = null;
     }
     clearPending();
+    clearDotsRetry();
     if (abort) {
         abort.abort();
         abort = null;
