@@ -1588,6 +1588,7 @@ const quoteArchive = (function () {
     let plotInitObserver = null;
     let plotInitTimer = 0;
     let plotLayerAbort = null;
+    let floorNavAbort = null;
 
     const bookmarkGlobalBinders = [];
     const bookmarkGlobalUnbinders = [];
@@ -2172,6 +2173,8 @@ const quoteArchive = (function () {
             font-size: 14px !important; 
             touch-action: none !important; 
             user-select: none !important;
+            -webkit-user-select: none !important;
+            -webkit-touch-callout: none !important;
             opacity: 0.6; 
             transition: opacity 0.2s, background 0.2s !important;
         }
@@ -4124,31 +4127,48 @@ const quoteArchive = (function () {
     let chatOriginalOverflowAnchor = null;
     let chatScrollToken = 0;
 
-    function getChatTargetTop(chat, target) {
+    function getChatTargetTop(chat, target, align = 'center') {
         const chatRect = chat.getBoundingClientRect();
-        const targetRect = target.getBoundingClientRect();
         const viewport = chat.clientHeight;
+        const maxTop = Math.max(0, chat.scrollHeight - viewport);
+
+        // 绝对顶 / 底：不测量目标本身，避免离屏懒渲染楼层 rect 为空时算错。
+        if (align === 'top') return 0;
+        if (align === 'bottom') return maxTop;
+
+        const targetRect = target.getBoundingClientRect();
         const messageTop = chat.scrollTop + (targetRect.top - chatRect.top);
         const messageHeight = targetRect.height;
         const margin = 16;
-        const desired = messageHeight > viewport * 0.7
-            ? messageTop - margin
-            : messageTop - Math.max(margin, (viewport - messageHeight) / 2);
-        const maxTop = Math.max(0, chat.scrollHeight - viewport);
+
+        let desired;
+        if (align === 'start') {
+            // 顶部对齐：消息顶边贴住聊天视口顶边
+            desired = messageTop;
+        } else if (align === 'end') {
+            // 底部对齐：消息底边贴住聊天视口底边
+            desired = messageTop + messageHeight - viewport;
+        } else {
+            desired = messageHeight > viewport * 0.7
+                ? messageTop - margin
+                : messageTop - Math.max(margin, (viewport - messageHeight) / 2);
+        }
+
         return Math.min(maxTop, Math.max(0, desired));
     }
 
     // 长文本楼层可能比整个视口还高，scrollIntoView({block:'center'}) 会把
     // 它的中段对到屏幕中央，看起来就像“没跳过去”。这里直接算 #chat 内的偏移：
     // 矮楼层居中，高楼层顶部对齐，并临时关掉滚动锚定，避免长正文把平滑滚动拽回去。
-    function scrollChatToMessage(target) {
+    // align 可选：'center'（默认，原行为）/ 'start' 顶部对齐 / 'end' 底部对齐。
+    function scrollChatToMessage(target, align = 'center') {
         const chat = document.getElementById('chat');
         if (!chat || !target?.isConnected) {
             try { target?.scrollIntoView?.({ behavior: 'smooth', block: 'center' }); } catch (error) { /* 忽略 */ }
             return;
         }
 
-        const top = getChatTargetTop(chat, target);
+        const top = getChatTargetTop(chat, target, align);
         const token = ++chatScrollToken;
 
         clearTimeout(chatScrollAnchorTimer);
@@ -4173,14 +4193,64 @@ const quoteArchive = (function () {
         }, 1200);
 
         // 移动端软键盘/长楼层可能让平滑滚动被取消或目标位置变化；
-        // 900ms 后重新量一次，不在视口里就直接补齐。
-        setTimeout(() => {
-            if (token !== chatScrollToken || !target.isConnected) return;
+        // 900ms 后重新量一次，没对齐就直接补齐。
+        // 注意：这里必须沿用同一种 align，'end' 不能只看消息顶部是否进入视口，
+        // 否则超长楼层“顶部在视口内、底部还在屏幕外”会被误判成已到位。
+        let lastFixTop = null;
+        let lastFixHeight = 0;
+
+        const fixAlignment = () => {
+            if (token !== chatScrollToken) return;
+
+            // 后续校正只在“内容确实变高、且用户没有手动滚走”时执行，
+            // 避免流式生成结束后把正在往回翻的用户又拽回底部。
+            if (lastFixTop !== null) {
+                if (Math.abs(chat.scrollTop - lastFixTop) > 80) return;
+                if (chat.scrollHeight <= lastFixHeight + 2) return;
+            }
+
+            // 绝对顶 / 底只认滚动位置，不依赖目标楼层是否还在 DOM 里。
+            if (align === 'top') {
+                if (chat.scrollTop > 4) chat.scrollTop = 0;
+                lastFixTop = chat.scrollTop;
+                lastFixHeight = chat.scrollHeight;
+                return;
+            }
+            if (align === 'bottom') {
+                const maxTop = Math.max(0, chat.scrollHeight - chat.clientHeight);
+                if (chat.scrollTop < maxTop - 4) chat.scrollTop = maxTop;
+                lastFixTop = chat.scrollTop;
+                lastFixHeight = chat.scrollHeight;
+                return;
+            }
+
+            if (!target.isConnected) return;
             const rect = target.getBoundingClientRect();
             const chatNow = chat.getBoundingClientRect();
-            const inView = rect.bottom > chatNow.top && rect.top < chatNow.bottom;
-            if (!inView) chat.scrollTop = getChatTargetTop(chat, target);
-        }, 900);
+
+            let needFix;
+            if (align === 'end') {
+                needFix = rect.bottom < chatNow.bottom - 4 || rect.bottom > chatNow.bottom + 4;
+            } else if (align === 'start') {
+                needFix = rect.top < chatNow.top - 4 || rect.top > chatNow.top + 4;
+            } else {
+                needFix = !(rect.bottom > chatNow.top && rect.top < chatNow.bottom);
+            }
+
+            if (needFix) chat.scrollTop = getChatTargetTop(chat, target, align);
+            lastFixTop = chat.scrollTop;
+            lastFixHeight = chat.scrollHeight;
+        };
+
+        setTimeout(fixAlignment, 900);
+
+        // 最后一楼可能还在流式生成，或离屏懒渲染导致高度延迟确定：
+        // 900ms 时可能只是半截高度，生成/渲染结束后底部会继续变长。
+        // 再做两次有界校正（不是轮询），保证“回底”最终停在真实底部。
+        if (align === 'end' || align === 'bottom') {
+            setTimeout(fixAlignment, 1800);
+            setTimeout(fixAlignment, 2600);
+        }
     }
 
     function activateQuoteInChat(quote) {
@@ -5364,6 +5434,13 @@ const quoteArchive = (function () {
 
     // 5. 悬浮窗事件
     fab.addEventListener('click', () => {
+        // 长按已经唤出楼层导航时，松开手指产生的这一次 click 必须被吞掉，
+        // 不能再打开拾遗面板（标志只消费一次，下一次短按不受影响）。
+        if (consumeFloorNavClickSuppression()) return;
+
+        // 普通短按：导航让位给拾遗面板
+        hideFloorNav();
+
         if (overlay.classList.contains('show')) {
             closeQuotePanel();
             return;
@@ -5442,6 +5519,9 @@ const quoteArchive = (function () {
 
             if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
                 hasMoved = true;
+                // 明确拖动时取消长按：即使 pointermove 因浏览器差异没送到球上，
+                // 也不会在拖动 500ms 后误唤出楼层导航。
+                cancelFloorNavPress();
                 if (e.type === 'touchmove' && e.cancelable) e.preventDefault();
             }
 
@@ -5460,6 +5540,7 @@ const quoteArchive = (function () {
         const endDrag = () => {
             if (!isDragging) return;
             isDragging = false;
+            cancelFloorNavPress();
 
             // 只在拖动期间挂 move 监听。平时 document 上没有任何 touchmove，
             // 手机的滚动就不会被 JS 拦下来等结果——这是移动端不卡的关键之一。
@@ -5524,6 +5605,26 @@ const quoteArchive = (function () {
     const PLOT_SEARCH_BATCH_MAX = 40;
     const PLOT_SEARCH_PLACEHOLDER = 'Search this chat...';
     const PLOT_FLOOR_PLACEHOLDER = '输入楼层号，点击结果跳转...';
+
+    // 楼层悬浮导航：长按书签悬浮球唤出，跟随剧情索引开关启停。
+    // 四个按钮只建一次；显示/隐藏只切 class；两个一次性定时器，无轮询。
+    const FLOOR_NAV_HOLD_MS = 500;
+    const FLOOR_NAV_HIDE_MS = 3000;
+    const FLOOR_NAV_SLOP_PX = 4;
+
+    const floorNav = {
+        root: null,
+        visible: false,
+        hideTimer: 0,
+        pressTimer: 0,
+        pressPointerId: null,
+        pressX: 0,
+        pressY: 0,
+        suppressClick: false,
+        current: null,
+        lastJumpAt: 0,
+        lastTimer: 0,
+    };
 
     const plotIndex = {
         overlay: null,
@@ -6516,6 +6617,8 @@ const quoteArchive = (function () {
 
 
     function openPlotIndex() {
+        hideFloorNav();
+
         const ctx = getChatContext();
         const chat = Array.isArray(ctx?.chat) ? ctx.chat.slice() : [];
 
@@ -6606,6 +6709,480 @@ const quoteArchive = (function () {
         }, 320);
     }
 
+    // ==================================================
+    // 楼层悬浮导航（长按书签悬浮球唤出）
+    // --------------------------------------------------
+    // 性能/兼容要点：
+    //   · 四个按钮只在剧情索引开启时创建一次，显示/隐藏只切 class；
+    //   · 只有两个一次性 setTimeout（长按判定 + 3 秒淡出），无轮询；
+    //   · 长按监听只挂在 #quote-fab 上，不在 #chat / document 上拦截触摸；
+    //   · 上一条/下一条走相邻 .mes 节点，不按 mesid ± 1 推算；
+    //   · 跳转复用 scrollChatToMessage()，只新增 start / end 对齐方式。
+    // ==================================================
+
+    function injectFloorNavStyle() {
+        if (document.getElementById('floor-nav-style')) return;
+
+        const style = document.createElement('style');
+        style.id = 'floor-nav-style';
+        style.textContent = `
+            #floor-nav {
+                position: fixed;
+                right: 12px;
+                right: max(12px, env(safe-area-inset-right, 0px));
+                top: 50%;
+                top: 50vh;
+                top: 50dvh;
+                transform: translateY(-50%);
+                z-index: 9998;
+                display: flex;
+                flex-direction: column;
+                gap: 8px;
+                padding: 0;
+                margin: 0;
+                background: transparent;
+                opacity: 0;
+                visibility: hidden;
+                pointer-events: none;
+                transition: opacity 0.22s ease, visibility 0s linear 0.22s;
+            }
+            #floor-nav.is-visible {
+                opacity: 1;
+                visibility: visible;
+                pointer-events: none;
+                transition: opacity 0.22s ease, visibility 0s;
+            }
+            /* 只让圆形按钮本身接收指针事件；按钮之间的空隙不拦截滚动 / 选区手柄 */
+            #floor-nav.is-visible button {
+                pointer-events: auto;
+            }
+            #floor-nav button {
+                appearance: none;
+                -webkit-appearance: none;
+                width: 36px;
+                height: 36px;
+                padding: 0;
+                margin: 0;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                border-radius: 50%;
+                border: 1px solid rgba(var(--sa-accent-rgb, 164, 80, 80), 0.55);
+                background: transparent;
+                color: rgba(var(--sa-accent-rgb, 164, 80, 80), 0.92);
+                font-size: 14px;
+                line-height: 1;
+                cursor: pointer;
+                touch-action: manipulation;
+                user-select: none;
+                -webkit-user-select: none;
+                -webkit-tap-highlight-color: transparent;
+                filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.35));
+                transition: color 0.2s, background 0.2s, border-color 0.2s, transform 0.15s;
+            }
+            #floor-nav button:hover,
+            #floor-nav button:active {
+                color: var(--sa-accent, #a45050);
+                border-color: rgba(var(--sa-accent-rgb, 164, 80, 80), 0.9);
+                background: rgba(var(--sa-accent-rgb, 164, 80, 80), 0.12);
+                transform: scale(1.06);
+            }
+            #floor-nav button:focus-visible {
+                outline: 1px solid rgba(var(--sa-accent-rgb, 164, 80, 80), 0.7);
+                outline-offset: 2px;
+            }
+            body.sa-bookmark-off #floor-nav { display: none !important; }
+
+            @media (max-width: 600px) {
+                #floor-nav { right: 20px; right: max(20px, env(safe-area-inset-right, 0px)); gap: 7px; }
+                #floor-nav button { width: 34px; height: 34px; font-size: 13px; }
+            }
+            /* 触屏设备（含横屏手机）统一离右边缘远一点，避开系统返回手势区 */
+            @media (pointer: coarse) {
+                #floor-nav { right: 20px; right: max(20px, env(safe-area-inset-right, 0px)); }
+            }
+            @media (max-height: 360px) {
+                #floor-nav { gap: 5px; }
+                #floor-nav button { width: 30px; height: 30px; font-size: 12px; }
+            }
+        `;
+        document.head.appendChild(style);
+    }
+
+    function isNavigableMessage(el) {
+        return Boolean(el)
+            && el.nodeType === 1
+            && el.classList?.contains('mes')
+            && el.hasAttribute('mesid')
+            && el.getClientRects().length > 0;
+    }
+
+    function getFirstVisibleMessage(chat) {
+        if (!chat) return null;
+        for (let el = chat.firstElementChild; el; el = el.nextElementSibling) {
+            if (isNavigableMessage(el)) return el;
+        }
+        return null;
+    }
+
+    function getLastVisibleMessage(chat) {
+        if (!chat) return null;
+        for (let el = chat.lastElementChild; el; el = el.previousElementSibling) {
+            if (isNavigableMessage(el)) return el;
+        }
+        return null;
+    }
+
+    // 首 / 尾楼层只按 DOM 结构找，不要求当前已经渲染出 rect。
+    // 某些性能主题会给 #chat 加 content-visibility，离屏楼层的 client rect 会是空的，
+    // 若仍按“可见”找尾楼，就会退回到屏幕里最后一个已渲染楼层（表现为回底只到 12 楼）。
+    function getBoundaryMessageElement(chat, dir) {
+        if (!chat) return null;
+        let el = dir < 0 ? chat.firstElementChild : chat.lastElementChild;
+        while (el) {
+            if (el.nodeType === 1 && el.classList?.contains('mes') && el.hasAttribute('mesid')) {
+                return el;
+            }
+            el = dir < 0 ? el.nextElementSibling : el.previousElementSibling;
+        }
+        return null;
+    }
+
+    function getAdjacentMessage(el, dir) {
+        if (!el) return null;
+        let node = el;
+        while ((node = dir < 0 ? node.previousElementSibling : node.nextElementSibling)) {
+            if (isNavigableMessage(node)) return node;
+        }
+        return null;
+    }
+
+    // 当前消息锚点：优先 elementFromPoint，命中不到再按 #chat 直接子节点顺序扫描。
+    // 只认可见的 .mes[mesid]，跳过 #show_more_messages 和被 CSS 隐藏的楼。
+    function getChatAnchorMessage(chat) {
+        if (!chat) return null;
+
+        const chatRect = chat.getBoundingClientRect();
+        const anchorY = chatRect.top + Math.min(48, Math.max(8, chatRect.height * 0.2));
+        const anchorX = chatRect.left + chatRect.width / 2;
+
+        try {
+            const hit = document.elementFromPoint(anchorX, anchorY)?.closest?.('.mes[mesid]');
+            if (hit && chat.contains(hit) && isNavigableMessage(hit)) return hit;
+        } catch (error) {
+            // elementFromPoint 在极少数布局下会抛错，直接走扫描
+        }
+
+        let current = null;
+        for (let el = chat.firstElementChild; el; el = el.nextElementSibling) {
+            if (!el.classList?.contains('mes') || !el.hasAttribute('mesid')) continue;
+            const rect = el.getBoundingClientRect();
+            if (rect.height <= 0) continue;
+            if (rect.top <= anchorY) current = el;
+            else break;
+        }
+        return current || getFirstVisibleMessage(chat);
+    }
+
+    // 连续点击时平滑滚动可能还没结束，直接复用刚更新的锚点，
+    // 避免 elementFromPoint 还停在旧位置、重复跳到同一条。
+    function resolveFloorNavAnchor(chat) {
+        const current = floorNav.current;
+        if (current?.isConnected) {
+            // 刚跳转后的 900ms 内无条件信任目标：长距离平滑滚动还没开始时，
+            // 目标可能暂时不在视口里，此时重新解析会退回旧楼、造成重复跳转。
+            if (performance.now() - floorNav.lastJumpAt < 900) return current;
+
+            // 过了滚动窗口后，只要锚点还在视口里就继续沿用它；
+            // 只有用户手动滚远、锚点完全离开视口时才重新解析。
+            const rect = current.getBoundingClientRect();
+            const chatRect = chat.getBoundingClientRect();
+            if (rect.bottom > chatRect.top && rect.top < chatRect.bottom) return current;
+        }
+        const anchor = getChatAnchorMessage(chat);
+        floorNav.current = anchor;
+        return anchor;
+    }
+
+    function ensureFloorNavLayer() {
+        if (floorNav.root?.isConnected) return floorNav.root;
+        if (floorNav.root) {
+            floorNav.root.remove();
+            floorNav.root = null;
+        }
+
+        // 防御性清理：万一是上一次异常残留，保证页面上只存在一组导航按钮。
+        document.getElementById('floor-nav')?.remove();
+
+        const root = document.createElement('div');
+        root.id = 'floor-nav';
+        root.setAttribute('role', 'group');
+        root.setAttribute('aria-label', '楼层导航');
+        root.setAttribute('aria-hidden', 'true');
+
+        // 酒馆/主题的根布局偶尔会让 fixed 元素的 50% 百分比按 0 高容器解析，
+        // 结果 translateY(-50%) 把上半截（双上/单上）裁到屏幕外。
+        // 这里用视口单位 + 内联 !important 兜底，保证始终垂直居中且只出现一组按钮。
+        root.style.setProperty('position', 'fixed', 'important');
+        root.style.setProperty('top', '50vh', 'important');
+        root.style.setProperty('top', '50dvh', 'important');
+        root.style.setProperty('transform', 'translateY(-50%)', 'important');
+
+        // 顺序严格按需求：双上、单上、单下、双下。
+        const defs = [
+            { action: 'first', icon: 'fa-angles-up', label: '回到当前已加载的第一条消息' },
+            { action: 'prev', icon: 'fa-chevron-up', label: '上一条消息' },
+            { action: 'next', icon: 'fa-chevron-down', label: '下一条消息' },
+            { action: 'last', icon: 'fa-angles-down', label: '跳到最后一条消息底部' },
+        ];
+
+        defs.forEach(def => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.dataset.floorNav = def.action;
+            button.title = def.label;
+            button.setAttribute('aria-label', def.label);
+            button.innerHTML = `<i class="fa-solid ${def.icon}"></i>`;
+            root.appendChild(button);
+        });
+
+        root.addEventListener('click', (event) => {
+            const button = event.target.closest?.('button[data-floor-nav]');
+            if (!button) return;
+            event.preventDefault();
+            handleFloorNavAction(button.dataset.floorNav);
+        }, { signal: floorNavAbort?.signal });
+
+        // 按住按钮到一半时 3 秒恰好到期，会让这次点击落空；
+        // pointerdown 也重置倒计时，保证“按下后一定来得及点完”。
+        root.addEventListener('pointerdown', () => {
+            if (floorNav.visible) restartFloorNavHideTimer();
+        }, { signal: floorNavAbort?.signal });
+
+        document.body.appendChild(root);
+        floorNav.root = root;
+        return root;
+    }
+
+    function restartFloorNavHideTimer() {
+        clearTimeout(floorNav.hideTimer);
+        floorNav.hideTimer = setTimeout(() => {
+            floorNav.hideTimer = 0;
+            hideFloorNav();
+        }, FLOOR_NAV_HIDE_MS);
+    }
+
+    function showFloorNav() {
+        if (!plotIndexStarted) return;
+
+        const chat = document.getElementById('chat');
+        const first = getFirstVisibleMessage(chat);
+        if (!first) return; // 空聊天 / 没有可用楼层：不唤出
+
+        ensureFloorNavLayer();
+        floorNav.current = getChatAnchorMessage(chat) || first;
+        floorNav.visible = true;
+        floorNav.root.classList.add('is-visible');
+        floorNav.root.setAttribute('aria-hidden', 'false');
+        restartFloorNavHideTimer();
+    }
+
+    function hideFloorNav() {
+        clearTimeout(floorNav.hideTimer);
+        floorNav.hideTimer = 0;
+        clearTimeout(floorNav.lastTimer);
+        floorNav.lastTimer = 0;
+        floorNav.visible = false;
+        floorNav.current = null;
+        floorNav.lastJumpAt = 0;
+
+        if (floorNav.root) {
+            floorNav.root.classList.remove('is-visible');
+            floorNav.root.setAttribute('aria-hidden', 'true');
+        }
+    }
+
+    function consumeFloorNavClickSuppression() {
+        if (!floorNav.suppressClick) return false;
+        floorNav.suppressClick = false;
+        return true;
+    }
+
+    function handleFloorNavAction(action) {
+        if (!floorNav.visible) return;
+
+        // 新的导航动作取消上一轮“末楼两步定位”的收尾，避免覆盖用户的新跳转。
+        clearTimeout(floorNav.lastTimer);
+        floorNav.lastTimer = 0;
+
+        // 无论是否到边界，点一下都重新开始 3 秒倒计时。
+        restartFloorNavHideTimer();
+
+        const chat = document.getElementById('chat');
+        if (!chat) return;
+
+        let target = null;
+        let align = 'center';
+
+        if (action === 'first') {
+            const boundary = getBoundaryMessageElement(chat, -1);
+            target = boundary || getFirstVisibleMessage(chat);
+            // 正常已渲染时用 start 做“消息顶部对齐”；
+            // 离屏懒渲染导致 rect 为空时退回绝对顶部，避免算错。
+            align = target && target.getClientRects().length > 0 ? 'start' : 'top';
+            // 只回到“已加载”的第一条，不自动触发 #show_more_messages 加载整场聊天。
+            if (target && document.getElementById('show_more_messages')) {
+                showArchiveToast('info', '更早的楼层尚未加载，向上滚动可点击顶部“Show more messages”');
+            }
+        } else if (action === 'last') {
+            const boundary = getBoundaryMessageElement(chat, 1);
+            target = boundary || getLastVisibleMessage(chat);
+
+            // #chat 自身有底部 padding（当前环境是 130px）。双下的语义是“回底”，
+            // 应该滚到 maxTop（scrollHeight - clientHeight），把 padding 也滚出来，
+            // 而不是只把末楼底边贴到视口底边（end 会少滚一个 padding 的高度）。
+            //
+            // 末楼在屏幕外被懒渲染时，height 可能只有标题条那么高；直接回底会
+            // 因为 scrollHeight 里还没有正文高度而停在半路。先把末楼顶到视口顶部，
+            // 强制正文进入视口并完成渲染，400ms 后再按真实高度回底。
+            const hasBox = Boolean(target && target.getClientRects().length > 0);
+            const measuredHeight = hasBox ? target.getBoundingClientRect().height : 0;
+
+            // 标题条本身也有高度，单看 message 高度不一定能判断“正文还没量出来”。
+            // 正文节点存在且有文字、但当前量到的高度为 0，说明这一楼还没真正渲染。
+            let textUnrendered = false;
+            const textEl = target?.querySelector?.('.mes_text');
+            if (textEl && String(textEl.textContent || '').trim()) {
+                try {
+                    textUnrendered = textEl.getBoundingClientRect().height < 4;
+                } catch (error) {
+                    textUnrendered = false;
+                }
+            }
+
+            if (target && hasBox && (textUnrendered || measuredHeight < 80)) {
+                const startTop = getChatTargetTop(chat, target, 'start');
+                chat.scrollTop = startTop;
+                floorNav.current = target;
+                floorNav.lastJumpAt = performance.now();
+                floorNav.lastTimer = setTimeout(() => {
+                    floorNav.lastTimer = 0;
+                    if (!target.isConnected) return;
+                    scrollChatToMessage(target, 'bottom');
+                }, 400);
+                return;
+            }
+
+            align = 'bottom';
+        } else if (action === 'prev' || action === 'next') {
+            const anchor = resolveFloorNavAnchor(chat);
+            target = getAdjacentMessage(anchor, action === 'prev' ? -1 : 1);
+        }
+
+        // 到第一条 / 最后一条：静默 no-op（倒计时已在上面重置）。
+        if (!target) return;
+
+        scrollChatToMessage(target, align);
+        floorNav.current = target;
+        floorNav.lastJumpAt = performance.now();
+    }
+
+    function cancelFloorNavPress() {
+        if (floorNav.pressTimer) {
+            clearTimeout(floorNav.pressTimer);
+            floorNav.pressTimer = 0;
+        }
+        floorNav.pressPointerId = null;
+    }
+
+    function onFloorNavPointerDown(event) {
+        if (!plotIndexStarted || isQuoteUiVisible()) return;
+        if (event.pointerType === 'mouse' && event.button !== 0) return;
+        if (floorNav.pressPointerId !== null) return;
+
+        clearTimeout(floorNav.pressTimer);
+        floorNav.suppressClick = false;
+        floorNav.pressPointerId = event.pointerId;
+        floorNav.pressX = event.clientX;
+        floorNav.pressY = event.clientY;
+
+        // 捕获指针，手指轻微移出球体后仍能收到 pointermove / pointerup。
+        try { fab.setPointerCapture?.(event.pointerId); } catch (error) { /* 忽略 */ }
+
+        floorNav.pressTimer = setTimeout(() => {
+            floorNav.pressTimer = 0;
+            if (!plotIndexStarted || isQuoteUiVisible()) return;
+
+            // 空聊天不唤出导航，也不吞掉本次 click——仍按普通短按打开拾遗。
+            const chat = document.getElementById('chat');
+            if (!getFirstVisibleMessage(chat)) return;
+
+            floorNav.suppressClick = true;
+            showFloorNav();
+        }, FLOOR_NAV_HOLD_MS);
+    }
+
+    function onFloorNavPointerMove(event) {
+        if (!floorNav.pressTimer || event.pointerId !== floorNav.pressPointerId) return;
+        if (Math.abs(event.clientX - floorNav.pressX) > FLOOR_NAV_SLOP_PX
+            || Math.abs(event.clientY - floorNav.pressY) > FLOOR_NAV_SLOP_PX) {
+            cancelFloorNavPress();
+        }
+    }
+
+    function onFloorNavPointerEnd(event) {
+        if (event.pointerId !== floorNav.pressPointerId) return;
+        cancelFloorNavPress();
+    }
+
+    function preventFloorNavContextMenu(event) {
+        // 只拦截“正在长按悬浮球”时弹出的系统菜单；普通右键不受影响。
+        if (floorNav.pressPointerId === null && !floorNav.pressTimer) return;
+        event.preventDefault();
+    }
+
+    function startFloorNav() {
+        if (floorNav.root?.isConnected) return;
+
+        // 极端情况下（外部把导航 DOM 摘掉）先收掉上一轮监听，避免残留。
+        floorNavAbort?.abort();
+        floorNavAbort = new AbortController();
+
+        injectFloorNavStyle();
+        ensureFloorNavLayer();
+
+        const signal = floorNavAbort.signal;
+
+        fab.addEventListener('pointerdown', onFloorNavPointerDown, { signal });
+        fab.addEventListener('pointermove', onFloorNavPointerMove, { signal });
+        fab.addEventListener('pointerup', onFloorNavPointerEnd, { signal });
+        fab.addEventListener('pointercancel', onFloorNavPointerEnd, { signal });
+        fab.addEventListener('lostpointercapture', onFloorNavPointerEnd, { signal });
+        fab.addEventListener('contextmenu', preventFloorNavContextMenu, { signal });
+    }
+
+    function stopFloorNav() {
+        floorNavAbort?.abort();
+        floorNavAbort = null;
+
+        clearTimeout(floorNav.pressTimer);
+        floorNav.pressTimer = 0;
+        clearTimeout(floorNav.hideTimer);
+        floorNav.hideTimer = 0;
+        clearTimeout(floorNav.lastTimer);
+        floorNav.lastTimer = 0;
+
+        floorNav.pressPointerId = null;
+        floorNav.suppressClick = false;
+        floorNav.visible = false;
+        floorNav.current = null;
+        floorNav.lastJumpAt = 0;
+
+        floorNav.root?.remove();
+        floorNav.root = null;
+        document.getElementById('floor-nav-style')?.remove();
+    }
+
     function installPlotIndexWandButton() {
         if (document.getElementById('plot-index-wand-button')) return true;
 
@@ -6667,11 +7244,15 @@ const quoteArchive = (function () {
         if (plotIndexStarted) return;
         plotIndexStarted = true;
         initPlotIndex();
+        startFloorNav();
     }
 
     function stopPlotIndex() {
         if (!plotIndexStarted) return;
         plotIndexStarted = false;
+
+        // 先关导航：摘监听、清定时器、删 DOM
+        stopFloorNav();
 
         plotInitObserver?.disconnect();
         plotInitObserver = null;
@@ -6710,7 +7291,11 @@ const quoteArchive = (function () {
 
     function setBookmarkUiHidden(hidden) {
         document.body?.classList.toggle('sa-bookmark-off', hidden);
-        if (hidden) hideSelectionBtn({ clear: true });
+        if (hidden) {
+            hideSelectionBtn({ clear: true });
+            // 书签入口都被藏起来了，楼层导航没有唤出入口，顺手收起，避免残留可见状态
+            hideFloorNav();
+        }
     }
 
     function startBookmark() {

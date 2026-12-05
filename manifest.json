@@ -1,10 +1,10 @@
 {
-    "display_name": "ST-档案馆 (ST-Archive)",
+    "display_name": "ST-Archive(ST-档案馆)",
     "loading_order": 100,
     "requires": [],
     "optional": [],
     "js": "index.js",
     "css": "style.css",
     "author": "lliysp和deepseek", 
-    "version": "1.15.0"
+    "version": "1.16.0"
 }
