@@ -45,6 +45,7 @@ const DOT_END_ID = 'sa-msel-dot-end';
 
 const DOT_SIZE = 18;
 const HIT_RADIUS = 48;   // 手指落点距离圆点多少像素内算抓住手柄
+const DRAG_START_SLOP = 10;  // 从手柄上移动超过这么多像素才算“真的要拖”，否则按轻点处理
 const EDGE_BAND = 48;    // 贴近聊天区上下边缘多少像素触发自动滚动
 const EDGE_DELAY = 200;  // 停留在边缘多久后开始自动滚动
 const LINE_STEP = 24;    // 每移动多少像素顶一行
@@ -79,6 +80,8 @@ let activeRange = null;
 let highlight = null;
 
 let drag = null;
+/** 手指按在手柄上、但还没移动够 —— 先不动它，等它证明自己是要拖。 */
+let pending = null;
 let fixedPt = null;
 let lastPt = null;
 let lastExt = null;
@@ -328,6 +331,11 @@ function updateDots() {
 
     place(dotStart, dotPos.start);
     place(dotEnd, dotPos.end);
+
+    // 看不见的圆点必须退出命中判定：以前 place() 只是把 display 设成 none，
+    // dotPos 还留着，于是"被遮挡/出屏"的圆点照样会在 48px 内吃掉点击。
+    if (dotStart && dotStart.style.display === 'none') dotPos.start = null;
+    if (dotEnd && dotEnd.style.display === 'none') dotPos.end = null;
 }
 
 function hideDots() {
@@ -383,15 +391,25 @@ function restoreNativeSelection() {
     }
 }
 
+/**
+ * 上一次同步到的选区长度，只用于在日志里发现"突然暴涨"——
+ * 那是出屏端被内核重新解析（跳到最后/文档开头）的典型征兆。
+ * 纯记录，不纠正、不打断任何操作。
+ */
+let lastSyncedLen = -1;
+
 function syncFromNative() {
     if (drag) return;              // 拖动期间原生选区是（故意）空的，不能拿它同步
     const range = readNativeTarget();
     if (!range) {
         if (activeRange) {
+            // 端点落到元素节点 / 聊天区外时这里读不到东西。留个痕，方便事后对日志。
+            note(`选区失效 prev len=${activeRange.toString().length}`);
             activeRange = null;
             clearHighlight();
             hideDots();
         }
+        lastSyncedLen = -1;
         return;
     }
 
@@ -405,7 +423,16 @@ function syncFromNative() {
         || prev.endOffset !== range.endOffset;
 
     activeRange = range;
-    if (changed) note(`同步原生 len=${range.toString().length}`);
+    if (changed) {
+        const len = range.toString().length;
+        // 只在"手指正按在手柄上"时怀疑跳变：
+        // 用户正常重新长按出一段更长的选区也会让长度变大，那种不该报。
+        if (pending && lastSyncedLen >= 0 && len - lastSyncedLen > 200) {
+            note(`疑似跳变 ${lastSyncedLen}->${len}（按住手柄时发生 → 内核抢先接管了手势）`);
+        }
+        lastSyncedLen = len;
+        note(`同步原生 len=${len}`);
+    }
 
     paintHighlight();
     updateDots();
@@ -746,7 +773,7 @@ function startDrag(side, touch) {
 }
 
 function onTouchStart(event) {
-    if (!started || drag) return;
+    if (!started || drag || pending) return;
     const touch = event.touches && event.touches[0];
     if (!touch) return;
     if (document.body.classList.contains('sa-bookmark-off')) return;
@@ -755,19 +782,68 @@ function onTouchStart(event) {
     // 落点判定前先按当前滚动位置重算圆点：滚动事件不保证及时送达，
     // 而按下的这一刻位置必须准，否则命中判定和后续取点都会偏一段。
     updateDots();
-    if (!dotPos.start || !dotPos.end) return;
 
-    const ds = Math.hypot(touch.clientX - dotPos.start.x, touch.clientY - dotPos.start.y);
-    const de = Math.hypot(touch.clientX - dotPos.end.x, touch.clientY - dotPos.end.y);
+    const ds = dotPos.start
+        ? Math.hypot(touch.clientX - dotPos.start.x, touch.clientY - dotPos.start.y)
+        : Infinity;
+    const de = dotPos.end
+        ? Math.hypot(touch.clientX - dotPos.end.x, touch.clientY - dotPos.end.y)
+        : Infinity;
     const side = ds <= de ? 'start' : 'end';
     const distance = Math.min(ds, de);
 
     if (!Number.isFinite(distance) || distance > HIT_RADIUS) return;
 
-    // 落在手柄热区：抢占这一下手势，页面不滚、原生行为不接管
+    // 这一下必须拦。
+    // 落在手柄附近却放行的话，内核会自己开始拖选择手柄 —— 而出屏的那一端
+    // 就是在这一下被重新解析成元素节点 / 文档末尾的，现象是「手指刚点上去
+    // 还没移动，选区就跳到最后一楼末尾」。拦掉之后手势归我们，固定端不会丢。
+    //
+    // 代价：手柄 48px 内轻点不会再触发浏览器自带的复制菜单。这是已知的、
+    // 已接受的取舍 —— 相比"选区突然暴涨到最后"，宁可少一个菜单。
     event.preventDefault();
-    if (event.cancelable && !event.defaultPrevented) note('preventDefault 未生效');
-    startDrag(side, touch);
+
+    // 但先不收起原生选区：等手指真的移动了再收，轻点不会把选区毁掉。
+    pending = { side, x: touch.clientX, y: touch.clientY, abort: new AbortController() };
+    const { signal } = pending.abort;
+    document.addEventListener('touchmove', onPendingMove, { capture: true, passive: false, signal });
+    document.addEventListener('touchend', onPendingEnd, { capture: true, passive: true, signal });
+    document.addEventListener('touchcancel', onPendingEnd, { capture: true, passive: true, signal });
+}
+
+function clearPending() {
+    if (!pending) return;
+    try {
+        pending.abort.abort();
+    } catch (error) { /* 忽略 */ }
+    pending = null;
+}
+
+/**
+ * 手指压在手柄上开始移动：只有超过阈值才算真的要拖，这时才接管手势。
+ * 阈值以下一律不拦，这样"按一下又抬起"（轻点）能完整留给浏览器。
+ */
+function onPendingMove(event) {
+    if (!pending || drag) return;
+    const touch = event.touches && event.touches[0];
+    if (!touch) return;
+
+    const travelled = Math.hypot(touch.clientX - pending.x, touch.clientY - pending.y);
+    if (travelled < DRAG_START_SLOP) return;
+
+    event.preventDefault();          // 从这一刻起由我们接管：页面不滚、内核不调选区
+
+    const side = pending.side;
+    const origin = { clientX: pending.x, clientY: pending.y };
+    clearPending();
+    startDrag(side, origin);
+    moved = true;
+    applyPoint(touch.clientX, touch.clientY);
+}
+
+/** 没到阈值就抬手 = 轻点：什么都不做，把这一下完整留给浏览器。 */
+function onPendingEnd() {
+    clearPending();
 }
 
 // ============================================================
@@ -835,6 +911,7 @@ function detach() {
         touchMoveAbort.abort();
         touchMoveAbort = null;
     }
+    clearPending();
     if (abort) {
         abort.abort();
         abort = null;
