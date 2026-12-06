@@ -921,6 +921,24 @@ body.sa-bookmark-off #quote-selection-btn {
     background: rgba(var(--sa-accent-rgb, 164, 80, 80), .14);
 }
 
+/* 执行状态：替换中…… / 已替换 N 处 */
+.sa-fr-foot .sa-fr-status {
+    margin-right: auto;
+    min-height: 1.2em;
+    font-size: 12px;
+    opacity: .75;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.sa-fr-panel[aria-busy="true"] .sa-fr-fields,
+.sa-fr-panel[aria-busy="true"] .sa-fr-list { opacity: .6; }
+.sa-fr-panel[aria-busy="true"] .sa-fr-list { pointer-events: none; }
+@media (prefers-reduced-motion: no-preference) {
+    .sa-fr-panel[aria-busy="true"] .sa-fr-do { animation: sa-fr-pulse 1s ease-in-out infinite; }
+}
+@keyframes sa-fr-pulse { 50% { opacity: .5; } }
+
 @media (max-width: 600px) {
     .sa-fr-panel { width: 94vw; max-height: 82vh; }
     .sa-fr-fields label { flex-basis: 100%; }

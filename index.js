@@ -7451,15 +7451,10 @@ const quoteArchive = (function () {
         return String(ctx.chat?.[mesid]?.mes ?? nextText);
     }
 
+    // 只负责“匹配列表”这一块的 DOM：扫描结果变了才重建
     function renderFloorReplaceList() {
         const els = floorReplace.els;
         if (!els) return;
-
-        const picked = floorReplace.matches.filter(item => item.checked).length;
-        const skipped = floorReplace.matches.filter(item => item.protected).length;
-        els.count.textContent = floorReplace.matches.length
-            ? `共 ${floorReplace.matches.length} 处，已选 ${picked} 处${skipped ? `（${skipped} 处含标签/宏，已跳过）` : ''}`
-            : '没有命中';
 
         const text = els.sourceText || '';
         els.list.innerHTML = floorReplace.matches.length
@@ -7477,10 +7472,62 @@ const quoteArchive = (function () {
             }).join('')
             : '<div class="sa-fr-empty">没有找到匹配的文字</div>';
 
-        els.all.disabled = !floorReplace.matches.some(item => !item.protected);
-        els.none.disabled = !floorReplace.matches.some(item => item.checked);
-        els.do.disabled = !picked || floorReplace.busy;
-        els.undo.disabled = !floorReplace.undo || floorReplace.busy;
+        syncFloorReplaceFooter();
+    }
+
+    // 只更新计数与按钮状态：勾选、忙碌切换都走这里，不重建列表
+    function syncFloorReplaceFooter() {
+        const els = floorReplace.els;
+        if (!els) return;
+
+        const picked = floorReplace.matches.filter(item => item.checked).length;
+        const skipped = floorReplace.matches.filter(item => item.protected).length;
+        els.count.textContent = floorReplace.matches.length
+            ? `共 ${floorReplace.matches.length} 处，已选 ${picked} 处${skipped ? `（${skipped} 处含标签/宏，已跳过）` : ''}`
+            : '没有命中';
+
+        els.all.disabled = floorReplace.busy || !floorReplace.matches.some(item => !item.protected);
+        els.none.disabled = floorReplace.busy || !floorReplace.matches.some(item => item.checked);
+        els.do.disabled = floorReplace.busy || !picked;
+        els.undo.disabled = floorReplace.busy || !floorReplace.undo;
+        els.find.disabled = floorReplace.busy;
+        els.replace.disabled = floorReplace.busy;
+        els.panel.setAttribute('aria-busy', String(floorReplace.busy));
+    }
+
+    // 全选 / 全不选：直接改勾选状态，不重建行
+    function syncFloorReplaceRowChecks() {
+        const els = floorReplace.els;
+        if (!els) return;
+        els.list.querySelectorAll('input[data-index]').forEach(input => {
+            const item = floorReplace.matches[Number(input.dataset.index)];
+            if (item && input.checked !== item.checked) input.checked = item.checked;
+        });
+    }
+
+    function setFloorReplaceBusy(busy, statusText, busyLabel = '替换中……') {
+        const els = floorReplace.els;
+        if (!els) return;
+        floorReplace.busy = busy;
+        if (typeof statusText === 'string') els.status.textContent = statusText;
+        els.do.textContent = busy ? busyLabel : '执行替换';
+        syncFloorReplaceFooter();
+    }
+
+    // 先把「替换中……」交给浏览器画出来，再开始重建正文。
+    // 只等两帧（后台标签页 rAF 被节流时用一次性超时兜底），不引入轮询。
+    function yieldToBrowser() {
+        return new Promise(resolve => {
+            let settled = false;
+            const finish = () => {
+                if (settled) return;
+                settled = true;
+                resolve();
+            };
+            const raf = globalThis.requestAnimationFrame;
+            if (typeof raf === 'function') raf(() => raf(finish));
+            globalThis.setTimeout(finish, 250);
+        });
     }
 
     function rebuildFloorReplaceMatches() {
@@ -7530,6 +7577,7 @@ const quoteArchive = (function () {
                 </div>
                 <div class="sa-fr-list"></div>
                 <div class="sa-fr-foot">
+                    <span class="sa-fr-status" role="status" aria-live="polite"></span>
                     <button type="button" class="sa-fr-undo" disabled>撤销</button>
                     <button type="button" class="sa-fr-do" disabled>执行替换</button>
                 </div>
@@ -7538,11 +7586,13 @@ const quoteArchive = (function () {
 
         floorReplace.dialog = dialog;
         floorReplace.els = {
+            panel: dialog.querySelector('.sa-fr-panel'),
             sub: dialog.querySelector('.sa-fr-sub'),
             find: dialog.querySelector('.sa-fr-find'),
             replace: dialog.querySelector('.sa-fr-replace'),
             count: dialog.querySelector('.sa-fr-count'),
             list: dialog.querySelector('.sa-fr-list'),
+            status: dialog.querySelector('.sa-fr-status'),
             all: dialog.querySelector('.sa-fr-all'),
             none: dialog.querySelector('.sa-fr-none'),
             do: dialog.querySelector('.sa-fr-do'),
@@ -7563,17 +7613,19 @@ const quoteArchive = (function () {
             const item = floorReplace.matches[Number(input.dataset.index)];
             if (!item || item.protected) return;
             item.checked = input.checked;
-            renderFloorReplaceList();
+            syncFloorReplaceFooter();
         });
 
         els.all.addEventListener('click', () => {
             floorReplace.matches.forEach(item => { if (!item.protected) item.checked = true; });
-            renderFloorReplaceList();
+            syncFloorReplaceRowChecks();
+            syncFloorReplaceFooter();
         });
 
         els.none.addEventListener('click', () => {
             floorReplace.matches.forEach(item => { item.checked = false; });
-            renderFloorReplaceList();
+            syncFloorReplaceRowChecks();
+            syncFloorReplaceFooter();
         });
 
         els.do.addEventListener('click', () => { applyFloorReplace(); });
@@ -7660,6 +7712,7 @@ const quoteArchive = (function () {
         els.replace.value = '';
         els.sub.textContent = `${floorReplace.target.name} · #${mesid}`;
         els.sourceText = '';
+        els.status.textContent = '';
         renderFloorReplaceList();
         openFloorReplaceDialog();
         els.find.focus();
@@ -7703,31 +7756,45 @@ const quoteArchive = (function () {
             return;
         }
 
+        // 批量改：一次拼好整段正文，下面只写一次数据、只重渲染一次
         const replacement = els.replace.value;
         let nextText = before;
         [...picked].sort((a, b) => b.start - a.start).forEach(item => {
             nextText = nextText.slice(0, item.start) + replacement + nextText.slice(item.end);
         });
 
-        floorReplace.busy = true;
-        renderFloorReplaceList();
+        // 「替换中……」先同步落到 DOM，再让浏览器画一帧，之后才做重活
+        setFloorReplaceBusy(true, '替换中……');
+        await yieldToBrowser();
+
+        // 这一帧里聊天或正文可能被别处改过：重新确认后再写
+        const latest = getFloorReplaceMessage();
+        if (!latest
+            || getCurrentChatInfo().key !== floorReplace.target.chatKey
+            || String(latest.msg.mes ?? '') !== before) {
+            setFloorReplaceBusy(false, '正文刚刚变过');
+            rebuildFloorReplaceMatches();
+            showArchiveToast('info', '正文刚刚变过，已重新扫描，请再确认一次');
+            return;
+        }
+
         try {
-            const after = await commitFloorText(ctx, mesid, nextText, before);
+            const after = await commitFloorText(latest.ctx, mesid, nextText, before);
             floorReplace.undo = {
                 chatKey: floorReplace.target.chatKey,
                 mesid: floorReplace.target.mesid,
-                swipeId: ctx.chat?.[mesid]?.swipe_id,
+                swipeId: latest.ctx.chat?.[mesid]?.swipe_id,
                 before,
                 after,
             };
             showArchiveToast('success', `已替换 ${picked.length} 处`);
             rebuildFloorReplaceMatches();
+            setFloorReplaceBusy(false, `已替换 ${picked.length} 处`);
         } catch (error) {
             console.warn('[ST-档案馆] 替换楼层文字失败', error);
             showArchiveToast('error', '替换保存失败，已恢复原文');
-        } finally {
-            floorReplace.busy = false;
-            renderFloorReplaceList();
+            rebuildFloorReplaceMatches();
+            setFloorReplaceBusy(false, '保存失败，已恢复原文');
         }
     }
 
@@ -7761,19 +7828,31 @@ const quoteArchive = (function () {
             return;
         }
 
-        floorReplace.busy = true;
-        renderFloorReplaceList();
+        // 撤销同样是重活：先显示状态、让浏览器画一帧，再写数据
+        setFloorReplaceBusy(true, '撤销中……', '处理中……');
+        await yieldToBrowser();
+
+        const latestCtx = getChatContext();
+        const latestMsg = latestCtx?.chat?.[Number(undo.mesid)];
+        if (!latestMsg
+            || getCurrentChatInfo().key !== undo.chatKey
+            || String(latestMsg.mes ?? '') !== undo.after
+            || latestMsg.swipe_id !== undo.swipeId) {
+            setFloorReplaceBusy(false, '状态已变化，撤销取消');
+            showArchiveToast('info', '状态已变化，撤销已取消');
+            return;
+        }
+
         try {
-            await commitFloorText(ctx, Number(undo.mesid), undo.before, undo.after);
+            await commitFloorText(latestCtx, Number(undo.mesid), undo.before, undo.after);
             floorReplace.undo = null;
             showArchiveToast('success', '已撤销');
             rebuildFloorReplaceMatches();
+            setFloorReplaceBusy(false, '已撤销');
         } catch (error) {
             console.warn('[ST-档案馆] 撤销楼层替换失败', error);
             showArchiveToast('error', '撤销保存失败，已保持替换后的正文');
-        } finally {
-            floorReplace.busy = false;
-            renderFloorReplaceList();
+            setFloorReplaceBusy(false, '撤销保存失败');
         }
     }
 
