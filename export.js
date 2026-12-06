@@ -35,6 +35,11 @@ const DECOR_TEXT = {
     jjblurbType: '原创-纯爱-架空历史-仙侠-主受',
     ticketNote: '两个小时内饮用，风味更佳~\n如果不满意，请联系我们',
     intelNote: '自定义文本',
+    zhihuType: '类型',
+    zhihuTag: '标签',
+    zhihuLike: '520',
+    zhihuComment: '1314',
+    zhihuComments: '520',
 };
 
 // 拍立得互动栏：设计稿上的装饰数字，不接真实数据
@@ -66,6 +71,13 @@ const TEMPLATE_TEXT_FIELDS = {
     ],
     intel: [
         { key: 'intelNote', label: '备注', def: DECOR_TEXT.intelNote, multiline: true },
+    ],
+    zhihu: [
+        { key: 'zhihuType', label: '类型', def: DECOR_TEXT.zhihuType, compact: true, group: 'meta' },
+        { key: 'zhihuTag', label: '标签', def: DECOR_TEXT.zhihuTag, compact: true, group: 'meta' },
+        { key: 'zhihuLike', label: '喜欢', def: DECOR_TEXT.zhihuLike, compact: true, numeric: true, group: 'stats' },
+        { key: 'zhihuComment', label: '弹评', def: DECOR_TEXT.zhihuComment, compact: true, numeric: true, group: 'stats' },
+        { key: 'zhihuComments', label: '评论数', def: DECOR_TEXT.zhihuComments, compact: true, numeric: true, group: 'stats' },
     ],
 };
 
@@ -3380,6 +3392,299 @@ function drawIntel(ctx, d, t, layout) {
     });
 }
 
+﻿/**
+ * 模板 15 · 知乎
+ * 问答页：返回栏 + 加入书架、问题标题、作者行、类型标签、蓝条引文、评论入口。
+ * 坐标系是 1080 逻辑宽度；长文只加高灰色正文块，其余区块位置不变。
+ */
+const ZHIHU_TEXT_X = 60;        // 页面文字左边距
+const ZHIHU_BOX_X = 30;         // 正文灰块左边距
+const ZHIHU_BOX_W = CARD_W - ZHIHU_BOX_X * 2;
+const ZHIHU_BODY_TOP = 470;     // 灰块顶边
+const ZHIHU_BODY_MIN_H = 760;   // 短文本时灰块高度
+const ZHIHU_FOOT_H = 345;       // 灰块底边到卡片底边
+const ZHIHU_TEXT_INSET = 56;    // 灰块内正文左右留白（含蓝条）
+// 知乎是 UI 风格，模板内固定用无衬线，不跟「字体」设置走
+const ZHIHU_STACK = "'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans SC','Source Han Sans SC',sans-serif";
+// 引号单独用衬线，弧形更像设计稿
+const ZHIHU_QUOTE_STACK = "'Songti SC','SimSun','Noto Serif SC',serif";
+
+function layoutZhihu(ctx, d, maxHeight) {
+    const scale = d.font.scale;
+    const raw = String(d.text || '').trim();
+    const display = raw || '正文在此';
+    const short = display.length <= 20 && !display.includes('\n');
+
+    const avail = Math.max(200, maxHeight - ZHIHU_BODY_TOP - ZHIHU_FOOT_H);
+    const textWidth = ZHIHU_BOX_W - 8 - ZHIHU_TEXT_INSET * 2;
+
+    let block;
+    if (short) {
+        const size = fitSingleLine(ctx, display, {
+            size: 56 * scale,
+            width: textWidth,
+            stack: ZHIHU_STACK,
+            weight: '400',
+            tracking: 1,
+            minSize: 30,
+        });
+        block = { size, lh: size * 1.5, lines: [display], truncated: false };
+    } else {
+        block = fitTextBlockAuto(ctx, display, {
+            width: textWidth,
+            maxHeight: Math.max(120, avail - 200),
+            size: 38 * scale,
+            lineHeight: 1.85,
+            stack: ZHIHU_STACK,
+            weight: '400',
+            tracking: 0.5,
+        });
+    }
+
+    const needed = block.lines.length * block.lh + 200;
+    const bodyH = Math.min(avail, Math.max(ZHIHU_BODY_MIN_H, needed));
+    const height = Math.min(maxHeight, Math.max(CARD_H_MIN, ZHIHU_BODY_TOP + bodyH + ZHIHU_FOOT_H));
+    return { height, block, bodyH, short };
+}
+
+function drawZhihu(ctx, d, t, layout) {
+    const height = layout.height;
+    const scale = d.font.scale;
+    const accent = t.accent;
+    const ink = t.ink;
+    const grayText = '#8A8A8A';
+    const softGray = '#FBFBFB';
+
+    const textX = ZHIHU_TEXT_X;
+    const boxLeft = ZHIHU_BOX_X;
+    const boxW = ZHIHU_BOX_W;
+    const bodyTop = ZHIHU_BODY_TOP;
+    const bodyBottom = height - ZHIHU_FOOT_H;
+    const bodyH = Math.max(1, bodyBottom - bodyTop);
+
+    ctx.fillStyle = t.paper;
+    ctx.fillRect(0, 0, CARD_W, height);
+
+    // ---- 顶部栏 ----
+    ctx.save();
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = 3.2;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(textX + 16, 62);
+    ctx.lineTo(textX + 2, 78);
+    ctx.lineTo(textX + 16, 94);
+    ctx.stroke();
+    ctx.restore();
+
+    const shelfText = '加入书架';
+    const shelfSize = 34 * scale;
+    setFont(ctx, shelfSize, ZHIHU_STACK, '500');
+    const shelfW = measureTracked(ctx, shelfText, 0.5);
+    const dotsX = CARD_W - textX - 6;
+    const shelfX = dotsX - 30 - shelfW;
+    const shelfBaseline = 92;
+
+    // 书签图标（「加入书架」前面那个）
+    const iconX = shelfX - 32;
+    ctx.save();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 3;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(iconX, 60);
+    ctx.lineTo(iconX + 19, 60);
+    ctx.lineTo(iconX + 19, 94);
+    ctx.lineTo(iconX + 9.5, 85);
+    ctx.lineTo(iconX, 94);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.restore();
+
+    text(ctx, shelfText, shelfX, shelfBaseline, {
+        size: shelfSize,
+        stack: ZHIHU_STACK,
+        weight: '500',
+        color: accent,
+        tracking: 0.5,
+    });
+
+    ctx.save();
+    ctx.fillStyle = ink;
+    [70, 82, 94].forEach(y => {
+        ctx.beginPath();
+        ctx.arc(dotsX, y, 3, 0, Math.PI * 2);
+        ctx.fill();
+    });
+    ctx.restore();
+
+    // ---- 标题 ----
+    const title = d.chatName || '未命名对话';
+    const titleSize = fitSingleLine(ctx, title, {
+        size: 60 * scale,
+        width: CARD_W - textX * 2,
+        stack: ZHIHU_STACK,
+        weight: '600',
+        tracking: 0,
+        minSize: 30,
+    });
+    text(ctx, title, textX, 240, {
+        size: titleSize,
+        stack: ZHIHU_STACK,
+        weight: '600',
+        color: ink,
+    });
+
+    // ---- 作者 ----
+    const avatarR = 36;
+    const avatarCX = textX + avatarR;
+    const avatarCY = 310;
+    if (!drawImageCover(ctx, d.avatar, avatarCX - avatarR, avatarCY - avatarR, avatarR * 2, avatarR * 2, avatarR)) {
+        ctx.save();
+        ctx.strokeStyle = '#C8C8C8';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(avatarCX, avatarCY, avatarR, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+        text(ctx, 'char头像', avatarCX, avatarCY + 8, {
+            size: 18 * scale,
+            stack: ZHIHU_STACK,
+            weight: '400',
+            color: grayText,
+            align: 'center',
+        });
+    }
+    text(ctx, d.char || '未知角色', avatarCX + avatarR + 18, avatarCY + 12, {
+        size: 38 * scale,
+        stack: ZHIHU_STACK,
+        weight: '400',
+        color: grayText,
+    });
+
+    // ---- 类型 / 标签 + 两个数据（同一行） ----
+    const typeText = [d.decor.zhihuType, d.decor.zhihuTag].filter(Boolean).join(' · ') || '类型 · 标签';
+    const statsText = [
+        `${d.decor.zhihuLike || '520'} 喜欢`,
+        `${d.decor.zhihuComment || '1314'} 弹评`,
+    ].join(' · ');
+    ctx.save();
+    ctx.fillStyle = accent;
+    ctx.fillRect(boxLeft, 392, 4, 34);
+    ctx.restore();
+    text(ctx, `${typeText}  |  ${statsText}`, textX, 418, {
+        size: 32 * scale,
+        stack: ZHIHU_STACK,
+        weight: '400',
+        color: grayText,
+        tracking: 0.5,
+    });
+
+    // ---- 正文灰块 ----
+    ctx.save();
+    ctx.fillStyle = softGray;
+    ctx.fillRect(boxLeft, bodyTop, boxW, bodyH);
+    ctx.restore();
+
+    ctx.save();
+    ctx.fillStyle = accent;
+    ctx.fillRect(boxLeft, bodyTop, 8, bodyH);
+    ctx.restore();
+
+    // 引号
+    text(ctx, '“', boxLeft + 40, bodyTop + 150, {
+        size: 150 * scale,
+        stack: ZHIHU_QUOTE_STACK,
+        weight: '700',
+        color: '#E2E2E2',
+    });
+
+    // 正文：短句居中，长文从引号下方开始
+    const textLeft = boxLeft + 8 + ZHIHU_TEXT_INSET;
+    if (layout.short) {
+        const baseline = bodyTop + bodyH / 2 + layout.block.size * 0.34;
+        text(ctx, layout.block.lines[0], boxLeft + 8 + (boxW - 8) / 2, baseline, {
+            size: layout.block.size,
+            stack: ZHIHU_STACK,
+            weight: '400',
+            color: ink,
+            align: 'center',
+        });
+    } else {
+        drawTextBlock(ctx, layout.block, textLeft, bodyTop + 150, {
+            stack: ZHIHU_STACK,
+            weight: '400',
+            color: ink,
+            tracking: 0.5,
+        });
+    }
+
+    // ---- 日期 · 楼层 ----
+    const stamp = [formatDateTime(d.time), d.mesid ? `#${d.mesid}` : ''].filter(Boolean).join(' · ');
+    text(ctx, stamp, textX, bodyBottom + 34, {
+        size: 28 * scale,
+        stack: ZHIHU_STACK,
+        weight: '400',
+        color: grayText,
+    });
+
+    // ---- 评论数 ----
+    const commentSize = 44 * scale;
+    text(ctx, '评论', textX, bodyBottom + 147, {
+        size: commentSize,
+        stack: ZHIHU_STACK,
+        weight: '600',
+        color: ink,
+    });
+    setFont(ctx, commentSize, ZHIHU_STACK, '600');
+    const commentLabelW = measureTracked(ctx, '评论', 0);
+    text(ctx, String(d.decor.zhihuComments || '520'), textX + commentLabelW + 14, bodyBottom + 147, {
+        size: commentSize,
+        stack: ZHIHU_STACK,
+        weight: '600',
+        color: ink,
+    });
+
+    // ---- 评论输入 ----
+    const rowTop = bodyBottom + 204;
+    const rowH = 100;
+    const userR = 32;
+    const userCX = textX + userR;
+    const userCY = rowTop + rowH / 2;
+    const userAvatar = d.userAvatar || d.avatar;
+    if (!drawImageCover(ctx, userAvatar, userCX - userR, userCY - userR, userR * 2, userR * 2, userR)) {
+        ctx.save();
+        ctx.strokeStyle = '#C8C8C8';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(userCX, userCY, userR, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+        text(ctx, 'user头像', userCX, userCY + 7, {
+            size: 15 * scale,
+            stack: ZHIHU_STACK,
+            weight: '400',
+            color: grayText,
+            align: 'center',
+        });
+    }
+
+    const pillLeft = userCX + userR + 22;
+    const pillRight = CARD_W - textX;
+    ctx.save();
+    roundRectPath(ctx, pillLeft, rowTop + 8, pillRight - pillLeft, rowH - 16, (rowH - 16) / 2);
+    ctx.fillStyle = softGray;
+    ctx.fill();
+    ctx.restore();
+    text(ctx, '写评论', pillLeft + 36, rowTop + rowH / 2 + 11, {
+        size: 30 * scale,
+        stack: ZHIHU_STACK,
+        weight: '400',
+        color: grayText,
+    });
+}
+
 /**
  * 模板 12 · 晋江文案
  * 青绿书页：作者专栏 / 作品信息 / 收藏数据 / 最近更新 + 目录 + 文案正文。
@@ -3841,13 +4146,22 @@ const TEMPLATES = [
         draw: drawProse,
     },
     {
-        id: 'intel',
-        name: '情报档案',
-        desc: '档案字段 · 强调色边框 · 头像',
-        defaults: { paper: '#FDFBF7', ink: '#3B322D', accent: '#A45050' },
-        layout: layoutIntel,
-        draw: drawIntel,
+        id: 'zhihu',
+        name: '知乎',
+        desc: '问答页 · 蓝条引文 · 评论入口',
+        defaults: { paper: '#FFFFFF', ink: '#1A1A1A', accent: '#0372F1' },
+        layout: layoutZhihu,
+        draw: drawZhihu,
     },
+    // 情报档案：未验收，先注释掉（layoutIntel / drawIntel 代码保留，便于继续研究）
+    // {
+    //     id: 'intel',
+    //     name: '情报档案',
+    //     desc: '档案字段 · 强调色边框 · 头像',
+    //     defaults: { paper: '#FDFBF7', ink: '#3B322D', accent: '#A45050' },
+    //     layout: layoutIntel,
+    //     draw: drawIntel,
+    // },
 ];
 
 const TEMPLATE_BY_ID = TEMPLATES.reduce((acc, item) => { acc[item.id] = item; return acc; }, {});
@@ -4478,6 +4792,17 @@ const UI_CSS = `
     display: flex; flex-direction: column; gap: 7px;
     flex: 1; min-width: 0;
 }
+/* 纯数字字段并排一行，不再一人占一整排 */
+#sa-export-overlay .sa-text-grid {
+    display: flex; gap: 7px;
+}
+#sa-export-overlay .sa-text-grid .sa-text-field {
+    flex: 1 1 0; min-width: 0;
+}
+#sa-export-overlay .sa-text-grid .sa-text-input {
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+}
 #sa-export-overlay .sa-text-field {
     display: flex; flex-direction: column; gap: 3px;
 }
@@ -4986,9 +5311,13 @@ class ExportPanel {
         this.$texts.innerHTML = '';
         this.textInputs = {};
 
+        // 同一 group 的紧凑字段并到一行；换 group 或遇到普通字段就另起一行
+        let rowGroup = null;
+        let rowEl = null;
+
         fields.forEach(field => {
             const wrap = document.createElement('label');
-            wrap.className = 'sa-text-field';
+            wrap.className = `sa-text-field${field.compact ? ' is-compact' : ''}`;
 
             const label = document.createElement('span');
             label.className = 'sa-text-label';
@@ -4998,6 +5327,7 @@ class ExportPanel {
             if (field.multiline) input.rows = 2;
             else input.type = 'text';
             input.className = 'sa-text-input';
+            if (field.numeric) input.inputMode = 'numeric';
             input.value = this.decorValue(field.key);
             input.placeholder = field.def;
             input.spellcheck = false;
@@ -5009,13 +5339,34 @@ class ExportPanel {
             };
 
             input.addEventListener('input', () => {
+                // 纯数字字段：顺手过滤掉误输入的非数字，省得用户自己删
+                if (field.numeric) {
+                    const digits = input.value.replace(/\D/g, '');
+                    if (digits !== input.value) input.value = digits;
+                }
                 this.setDecorText(field.key, input.value);
                 autosize();
             });
 
             wrap.appendChild(label);
             wrap.appendChild(input);
-            this.$texts.appendChild(wrap);
+
+            // 紧凑字段按 group 并排成行，普通字段各占一行
+            if (field.compact) {
+                const group = field.group || 'default';
+                if (!rowEl || rowGroup !== group) {
+                    rowEl = document.createElement('div');
+                    rowEl.className = 'sa-text-grid';
+                    this.$texts.appendChild(rowEl);
+                    rowGroup = group;
+                }
+                rowEl.appendChild(wrap);
+            } else {
+                rowEl = null;
+                rowGroup = null;
+                this.$texts.appendChild(wrap);
+            }
+
             this.textInputs[field.key] = input;
             autosize();
         });
