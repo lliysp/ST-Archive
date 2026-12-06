@@ -4,7 +4,7 @@
  *
  * 独立模块，不参与原有拾遗 / 档案馆逻辑：
  *   1. 书签详情弹窗右上角注入「导出」按钮
- *   2. 十二套卡片模板（档案馆 / 拍立得 / 信纸 / 小报 / 明信片 / 日记 / 朋友圈 / 晋江评论 / 取餐码 / 歌词本 / 小说阅读 / 晋江文案）
+ *   2. 十四套卡片模板（档案馆 / 拍立得 / 信纸 / 小报 / 明信片 / 日记 / 朋友圈 / 晋江评论 / 取餐码 / 歌词本 / 小说阅读 / 晋江文案 / 散文 / 情报档案）
  *   3. 微调：字号三档、字体四款、三块配色、占位文案
  *   4. 预览 → 保存为图片
  *
@@ -34,6 +34,7 @@ const DECOR_TEXT = {
     jinjiangComment: DECOR_COMMENT,
     jjblurbType: '原创-纯爱-架空历史-仙侠-主受',
     ticketNote: '两个小时内饮用，风味更佳~\n如果不满意，请联系我们',
+    intelNote: '自定义文本',
 };
 
 // 拍立得互动栏：设计稿上的装饰数字，不接真实数据
@@ -62,6 +63,9 @@ const TEMPLATE_TEXT_FIELDS = {
     ],
     ticket: [
         { key: 'ticketNote', label: '底部说明', def: DECOR_TEXT.ticketNote, multiline: true },
+    ],
+    intel: [
+        { key: 'intelNote', label: '备注', def: DECOR_TEXT.intelNote, multiline: true },
     ],
 };
 
@@ -176,6 +180,20 @@ function safeFileSegment(value, fallback) {
     return cleaned || fallback;
 }
 
+function pad2(value) {
+    return String(value).padStart(2, '0');
+}
+
+/** 情报档案的日期：能解析就统一成 yyyy/mm/dd hh:mm:ss，解析不了就原样显示 */
+function formatDateTime(value) {
+    const raw = String(value || '').trim();
+    if (!raw) return 'yyyy/mm/dd hh:mm:ss';
+    const date = new Date(raw.replace(/-/g, '/').replace('T', ' '));
+    if (Number.isNaN(date.getTime())) return raw;
+    return `${date.getFullYear()}/${pad2(date.getMonth() + 1)}/${pad2(date.getDate())} `
+        + `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
+}
+
 // ============================================================
 // 二、文字排版
 // 画布没有 CSS 排版，断行 / 居中 / 缩放全部自己算。
@@ -228,6 +246,33 @@ function text(ctx, str, x, y, o) {
     drawTracked(ctx, str, startX, y, tracking);
 }
 
+/** 空心字：先填纸色再描边，做「情报档案 / 情报内容」那种线框标题 */
+function outlinedText(ctx, str, x, y, o) {
+    if (str === undefined || str === null || str === '') return;
+    setFont(ctx, o.size, o.stack, o.weight, o.style);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+
+    const tracking = o.tracking || 0;
+    const total = measureTracked(ctx, str, tracking);
+    let startX = x;
+    if (o.align === 'center') startX = x - total / 2;
+    else if (o.align === 'right') startX = x - total;
+
+    ctx.save();
+    ctx.strokeStyle = o.color;
+    ctx.lineWidth = o.lineWidth ?? 1.8;
+    ctx.lineJoin = 'round';
+    ctx.fillStyle = o.fill || 'transparent';
+    let cursor = startX;
+    for (const ch of str) {
+        if (o.fill && o.fill !== 'transparent') ctx.fillText(ch, cursor, y);
+        ctx.strokeText(ch, cursor, y);
+        cursor += ctx.measureText(ch).width + tracking;
+    }
+    ctx.restore();
+}
+
 
 function splitUnits(para, maxWidth) {
     // 把段落切成不可再分的排版单元：英文单词 / 单字 / 空格
@@ -242,6 +287,12 @@ function splitUnits(para, maxWidth) {
     };
 
     for (const ch of chars) {
+        // 全角空格保留成可排版的缩进单元（散文模板靠它做首行缩进）
+        if (ch === '\u3000') {
+            flushWord();
+            units.push(ch);
+            continue;
+        }
         if (/\s/.test(ch)) {
             flushWord();
             units.push(' ');
@@ -506,6 +557,23 @@ function dashedLine(ctx, x1, y1, x2, y2, color, lineWidth, dash) {
     ctx.moveTo(x1, y1);
     ctx.lineTo(x2, y2);
     ctx.stroke();
+    ctx.restore();
+}
+
+/** 斜纹装饰条：情报档案右上角 / 右下角那种 //// 线 */
+function drawDiagonalHatch(ctx, x, y, w, h, color, lineWidth, gap) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lineWidth;
+    for (let offset = -h; offset < w + h; offset += gap) {
+        ctx.beginPath();
+        ctx.moveTo(x + offset, y + h);
+        ctx.lineTo(x + offset + h, y);
+        ctx.stroke();
+    }
     ctx.restore();
 }
 
@@ -2822,6 +2890,497 @@ function drawNovel(ctx, d, t, layout) {
 }
 
 /**
+ * 模板 13 · 散文
+ * 对话名居左、署名居右、正文左对齐；正文按中文习惯首行缩进两格。
+ */
+const PROSE_BODY_TOP = 400;
+const PROSE_FOOT_H = 120;
+const PROSE_MIN_H = 1440;
+
+function indentParagraphs(str) {
+    return String(str || '')
+        .split(/\r?\n/)
+        .map(para => {
+            const line = para.trim();
+            return line ? `\u3000\u3000${line}` : '';
+        })
+        .join('\n');
+}
+
+function layoutProse(ctx, d, maxHeight) {
+    const scale = d.font.scale;
+    const raw = String(d.text || '').trim();
+    const display = raw || '正文在此';
+    const block = fitTextBlockAuto(ctx, indentParagraphs(display), {
+        width: 880,
+        maxHeight: Math.max(160, maxHeight - PROSE_BODY_TOP - PROSE_FOOT_H),
+        size: 44 * scale,
+        lineHeight: 1.9,
+        stack: d.font.stack,
+        weight: '400',
+        tracking: 0.4,
+    });
+    const bodyH = block.lines.length * block.lh;
+    const height = Math.max(
+        Math.min(maxHeight, PROSE_MIN_H),
+        Math.min(maxHeight, PROSE_BODY_TOP + bodyH + PROSE_FOOT_H),
+    );
+    return { height, block, bodyH };
+}
+
+function drawProse(ctx, d, t, layout) {
+    const height = layout.height;
+    const scale = d.font.scale;
+
+    ctx.fillStyle = t.paper;
+    ctx.fillRect(0, 0, CARD_W, height);
+
+    // 对话名：左上，大字号
+    const title = d.chatName || d.char || '未命名';
+    const titleSize = fitSingleLine(ctx, title, {
+        size: 82 * scale,
+        width: 820,
+        stack: d.font.stack,
+        weight: '600',
+        tracking: 2,
+        minSize: 42,
+    });
+    text(ctx, title, 100, 200, {
+        size: titleSize,
+        stack: d.font.stack,
+        weight: '600',
+        color: t.ink,
+        tracking: 2,
+    });
+
+    // 署名：右侧「文 | 角色名」，整行右对齐
+    const labelSize = 28 * scale;
+    const prefix = '文 | ';
+    const charName = d.char || '未知角色';
+    setFont(ctx, labelSize, d.font.stack, '400');
+    const prefixW = measureTracked(ctx, prefix, 1);
+    const charSize = fitSingleLine(ctx, charName, {
+        size: labelSize,
+        width: Math.max(120, CARD_W - 200 - prefixW - 12),
+        stack: d.font.stack,
+        weight: '400',
+        tracking: 1,
+        minSize: 16,
+    });
+    setFont(ctx, charSize, d.font.stack, '400');
+    const charW = measureTracked(ctx, charName, 1);
+    const startX = CARD_W - 100 - prefixW - charW;
+    text(ctx, prefix, startX, 320, {
+        size: labelSize,
+        stack: d.font.stack,
+        weight: '400',
+        color: rgba(t.accent, 0.9),
+        tracking: 1,
+    });
+    text(ctx, charName, startX + prefixW, 320, {
+        size: charSize,
+        stack: d.font.stack,
+        weight: '400',
+        color: t.ink,
+        tracking: 1,
+    });
+
+    drawTextBlock(ctx, layout.block, 100, PROSE_BODY_TOP, {
+        stack: d.font.stack,
+        weight: '400',
+        color: t.ink,
+        tracking: 0.4,
+    });
+}
+
+﻿﻿﻿﻿/**
+ * 模板 14 · 情报档案
+ * 按设计稿还原：左侧竖排线框标题 / 右上楔形斜纹 / 档案字段 / 情报内容横幅 /
+ * 正文框虚线角标 / 备注与负责人页脚。
+ * 坐标系是 1080 逻辑宽度；长文只加高正文区，其余区块位置不变。
+ */
+const INTEL_BODY_TOP = 500;        // 正文框顶边
+const INTEL_BODY_MIN_H = 816;      // 短文本时的正文区高度
+const INTEL_FOOTER_H = 267;        // 底部信息框高度
+const INTEL_GAP = 18;              // 正文框与页脚框的间距
+const INTEL_BOTTOM_PAD = 42;       // 页脚框到卡片底边
+const INTEL_MARGIN = 26;           // 正文 / 页脚框左右内缩
+const INTEL_TITLE_W = 272;         // 标题列宽（分隔线位置）
+const INTEL_RULE_RIGHT = 1041;     // 字段下划线右端
+const INTEL_TEXT_X = INTEL_MARGIN + 54;
+const INTEL_TEXT_W = CARD_W - INTEL_TEXT_X * 2;
+
+function layoutIntel(ctx, d, maxHeight) {
+    const scale = d.font.scale;
+    const raw = String(d.text || '').trim();
+    const display = raw || '正文在此';
+    const short = display.length <= 18 && !display.includes('\n');
+
+    // 页脚与底部留白固定，正文区拿走剩下的高度
+    const avail = Math.max(140, maxHeight - INTEL_BODY_TOP - INTEL_GAP - INTEL_FOOTER_H - INTEL_BOTTOM_PAD);
+
+    let block;
+    if (short) {
+        const size = fitSingleLine(ctx, display, {
+            size: 84 * scale,
+            width: INTEL_TEXT_W - 16,
+            stack: d.font.stack,
+            weight: '400',
+            tracking: 6,
+            minSize: 40,
+        });
+        block = { size, lh: size * 1.4, lines: [display], truncated: false };
+    } else {
+        block = fitTextBlockAuto(ctx, display, {
+            width: INTEL_TEXT_W,
+            maxHeight: Math.max(120, avail - 130),
+            size: 36 * scale,
+            lineHeight: 1.9,
+            stack: d.font.stack,
+            weight: '400',
+            tracking: 0.5,
+        });
+    }
+
+    const needed = block.lines.length * block.lh + 130;
+    const bodyH = Math.min(avail, Math.max(INTEL_BODY_MIN_H, needed));
+    const height = Math.min(maxHeight, Math.max(CARD_H_MIN, INTEL_BODY_TOP + bodyH + INTEL_GAP + INTEL_FOOTER_H + INTEL_BOTTOM_PAD));
+    return { height, block, bodyH, short };
+}
+
+function drawIntel(ctx, d, t, layout) {
+    const height = layout.height;
+    const scale = d.font.scale;
+    const accent = t.accent;
+    const ink = t.ink;
+
+    const bodyTop = INTEL_BODY_TOP;
+    const footerTop = height - INTEL_BOTTOM_PAD - INTEL_FOOTER_H;
+    const bodyBottom = footerTop - INTEL_GAP;
+    const boxL = INTEL_MARGIN;
+    const boxR = CARD_W - INTEL_MARGIN;
+    const boxW = boxR - boxL;
+    const bodyH = Math.max(1, bodyBottom - bodyTop);
+
+    ctx.fillStyle = t.paper;
+    ctx.fillRect(0, 0, CARD_W, height);
+
+    // ---- 外框 ----
+    ctx.save();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 4.6;
+    ctx.strokeRect(2.3, 2.3, CARD_W - 4.6, height - 4.6);
+    ctx.restore();
+
+    // ---- 右上楔形 + 斜纹 ----
+    ctx.save();
+    ctx.fillStyle = accent;
+    ctx.beginPath();
+    ctx.moveTo(494, 6);
+    ctx.lineTo(815, 6);
+    ctx.lineTo(792, 28);
+    ctx.lineTo(517, 28);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+    drawDiagonalHatch(ctx, 837, 4, 193, 24, accent, 14, 38);
+
+    // ---- 左下楔形 + 斜纹（贴着底边）----
+    ctx.save();
+    ctx.fillStyle = accent;
+    ctx.beginPath();
+    ctx.moveTo(23, height - 26);
+    ctx.lineTo(714, height - 26);
+    ctx.lineTo(735, height - 4);
+    ctx.lineTo(0, height - 4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+    drawDiagonalHatch(ctx, 812, height - 28, 214, 24, accent, 14, 42);
+
+    // ---- 左侧竖排标题 ----
+    const titleSize = 118 * Math.min(1.04, scale + 0.02);
+    const titleStep = titleSize * 0.96;
+    Array.from('情报档案').forEach((ch, index) => {
+        outlinedText(ctx, ch, 92, 24 + index * titleStep + titleSize * 0.84, {
+            size: titleSize,
+            stack: d.font.stack,
+            weight: '400',
+            color: accent,
+            fill: t.paper,
+            lineWidth: 2.2,
+            align: 'center',
+        });
+    });
+
+    // 竖排英文：从标题列右侧向下读
+    ctx.save();
+    ctx.translate(170, 14);
+    ctx.rotate(Math.PI / 2);
+    text(ctx, 'INTELLIGENCE FILE', 0, 0, {
+        size: 36 * scale,
+        stack: MONO_STACK,
+        weight: '500',
+        color: accent,
+        tracking: 5,
+    });
+    ctx.restore();
+
+    // 标题列分隔线：从外框顶一直落到横幅下沿
+    ctx.save();
+    ctx.strokeStyle = rgba(accent, 0.9);
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(INTEL_TITLE_W, 6);
+    ctx.lineTo(INTEL_TITLE_W, 492);
+    ctx.stroke();
+    ctx.restore();
+
+    // ---- 顶部信息区 ----
+    // 下边线：从头像框左边起，到斜纹处
+    ctx.save();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(298, 377);
+    ctx.lineTo(940, 377);
+    ctx.stroke();
+    ctx.restore();
+    drawDiagonalHatch(ctx, 912, 345, 118, 32, accent, 13, 38);
+
+    // 头像框（细虚线，取不到头像时只留文字）
+    const avatarX = 301;
+    const avatarY = 50;
+    const avatarW = 201;
+    const avatarH = 280;
+    if (!drawImageCover(ctx, d.avatar, avatarX, avatarY, avatarW, avatarH, 0)) {
+        text(ctx, 'char头像', avatarX + avatarW / 2, avatarY + avatarH / 2 + 14 * scale, {
+            size: 40 * scale,
+            stack: d.font.stack,
+            weight: '400',
+            color: accent,
+            tracking: 1,
+            align: 'center',
+        });
+    }
+    strokeDashRect(ctx, avatarX, avatarY, avatarW, avatarH, rgba(accent, 0.7), 1.6, [8, 7]);
+
+    // 档案字段：标签强调色，值墨色，下面一条细线
+    const rows = [
+        { label: '编号：', value: d.mesid ? `#${d.mesid}` : '#n' },
+        { label: '姓名：', value: d.char || '未知角色' },
+        { label: '分类：', value: d.chatName || '未命名聊天' },
+    ];
+    const labelX = 518;
+    const valueX = 677;
+    const ruleYs = [110, 205, 300];
+
+    rows.forEach((row, index) => {
+        const ruleY = ruleYs[index];
+        const baseline = ruleY - 12;
+        const fieldSize = 44 * scale;
+
+        setFont(ctx, fieldSize, d.font.stack, '500');
+        const labelW = measureTracked(ctx, row.label, 1);
+        text(ctx, row.label, labelX, baseline, {
+            size: fieldSize,
+            stack: d.font.stack,
+            weight: '500',
+            color: accent,
+            tracking: 1,
+        });
+
+        const valueSize = fitSingleLine(ctx, row.value, {
+            size: fieldSize,
+            width: INTEL_RULE_RIGHT - valueX - 8,
+            stack: d.font.stack,
+            weight: '400',
+            tracking: 1,
+            minSize: 18,
+        });
+        text(ctx, row.value, valueX, baseline, {
+            size: valueSize,
+            stack: d.font.stack,
+            weight: '400',
+            color: ink,
+            tracking: 1,
+        });
+
+        ctx.save();
+        ctx.strokeStyle = rgba(accent, 0.7);
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(valueX - 2, ruleY);
+        ctx.lineTo(INTEL_RULE_RIGHT, ruleY);
+        ctx.stroke();
+        ctx.restore();
+    });
+
+    // ---- 情报内容横幅 ----
+    outlinedText(ctx, '情报内容', 280, 470, {
+        size: 80 * scale,
+        stack: d.font.stack,
+        weight: '400',
+        color: accent,
+        fill: t.paper,
+        lineWidth: 2.4,
+        tracking: 3,
+    });
+    text(ctx, 'CONTENT', 690, 476, {
+        size: 68 * scale,
+        stack: MONO_STACK,
+        weight: '500',
+        color: accent,
+        tracking: 7,
+    });
+
+    // ---- 正文框 ----
+    ctx.save();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 3;
+    ctx.strokeRect(boxL, bodyTop, boxW, bodyH);
+    ctx.restore();
+
+    // 虚线角标：左上 + 右下
+    const dashColor = rgba(accent, 0.6);
+    const hLen = Math.min(220, boxW * 0.21);
+    const vLen = Math.min(360, bodyH * 0.42);
+    dashedLine(ctx, boxL + 16, bodyTop + 16, boxL + 16 + hLen, bodyTop + 16, dashColor, 1.4, [9, 9]);
+    dashedLine(ctx, boxL + 16, bodyTop + 16, boxL + 16, bodyTop + 16 + vLen, dashColor, 1.4, [9, 9]);
+    dashedLine(ctx, boxR - 16, bodyBottom - 16, boxR - 16, bodyBottom - 16 - vLen, dashColor, 1.4, [9, 9]);
+    dashedLine(ctx, boxR - 16, bodyBottom - 16, boxR - 16 - hLen, bodyBottom - 16, dashColor, 1.4, [9, 9]);
+
+    // 正文：短句居中，长文从左上开始
+    if (layout.short) {
+        const baseline = bodyTop + bodyH * 0.46 + layout.block.size * 0.34;
+        text(ctx, layout.block.lines[0], CARD_W / 2, baseline, {
+            size: layout.block.size,
+            stack: d.font.stack,
+            weight: '400',
+            color: ink,
+            tracking: 6,
+            align: 'center',
+        });
+    } else {
+        drawTextBlock(ctx, layout.block, INTEL_TEXT_X, bodyTop + 64, {
+            stack: d.font.stack,
+            weight: '400',
+            color: ink,
+            tracking: 0.5,
+        });
+    }
+
+    // ---- 页脚 ----
+    ctx.save();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 3;
+    ctx.strokeRect(boxL, footerTop, boxW, INTEL_FOOTER_H);
+    ctx.restore();
+
+    // 页脚虚线角标：左上 + 右下
+    const footDash = rgba(accent, 0.6);
+    dashedLine(ctx, boxL + 14, footerTop + 14, boxL + 14 + 96, footerTop + 14, footDash, 1.4, [8, 8]);
+    dashedLine(ctx, boxL + 14, footerTop + 14, boxL + 14, footerTop + 14 + 90, footDash, 1.4, [8, 8]);
+    dashedLine(ctx, boxR - 14, footerTop + INTEL_FOOTER_H - 14, boxR - 14, footerTop + INTEL_FOOTER_H - 104, footDash, 1.4, [8, 8]);
+    dashedLine(ctx, boxR - 14, footerTop + INTEL_FOOTER_H - 14, boxR - 14 - 96, footerTop + INTEL_FOOTER_H - 14, footDash, 1.4, [8, 8]);
+
+    // 备注
+    const noteLabel = '备注：';
+    const noteLabelSize = 42 * scale;
+    setFont(ctx, noteLabelSize, d.font.stack, '500');
+    const noteLabelW = measureTracked(ctx, noteLabel, 1);
+    text(ctx, noteLabel, boxL + 32, footerTop + 64, {
+        size: noteLabelSize,
+        stack: d.font.stack,
+        weight: '500',
+        color: accent,
+        tracking: 1,
+    });
+
+    const note = d.decor.intelNote || '自定义文本';
+    const noteMaxWidth = Math.max(120, boxR - 32 - (boxL + 32 + noteLabelW + 10));
+    const noteBlock = fitTextBlock(ctx, note, {
+        width: noteMaxWidth,
+        maxHeight: 70 * scale,
+        size: 42 * scale,
+        lineHeight: 1.3,
+        stack: d.font.stack,
+        weight: '400',
+        tracking: 0.8,
+        minScale: 0.7,
+    });
+    noteBlock.lines.forEach((line, index) => {
+        text(ctx, line, index === 0 ? boxL + 32 + noteLabelW + 10 : boxL + 32, footerTop + 64 + index * noteBlock.lh, {
+            size: noteBlock.size,
+            stack: d.font.stack,
+            weight: '400',
+            color: ink,
+            tracking: 0.8,
+        });
+    });
+
+    // 负责人 / 日期
+    const metaSize = 34 * scale;
+    const metaBaseline = footerTop + INTEL_FOOTER_H - 23;
+
+    setFont(ctx, metaSize, d.font.stack, '500');
+    const ownerLabelW = measureTracked(ctx, '负责人：', 1);
+    text(ctx, '负责人：', boxL + 32, metaBaseline, {
+        size: metaSize,
+        stack: d.font.stack,
+        weight: '500',
+        color: accent,
+        tracking: 1,
+    });
+    const ownerValue = d.user || 'user';
+    const ownerValueSize = fitSingleLine(ctx, ownerValue, {
+        size: metaSize,
+        width: 320,
+        stack: d.font.stack,
+        weight: '400',
+        tracking: 0.6,
+        minSize: 16,
+    });
+    text(ctx, ownerValue, boxL + 32 + ownerLabelW + 8, metaBaseline, {
+        size: ownerValueSize,
+        stack: d.font.stack,
+        weight: '400',
+        color: ink,
+        tracking: 0.6,
+    });
+
+    const dateLabel = '日期：';
+    const dateValue = formatDateTime(d.time);
+    setFont(ctx, metaSize, d.font.stack, '500');
+    const dateLabelW = measureTracked(ctx, dateLabel, 1);
+    const dateValueSize = fitSingleLine(ctx, dateValue, {
+        size: metaSize,
+        width: 420,
+        stack: d.font.stack,
+        weight: '400',
+        tracking: 0.6,
+        minSize: 16,
+    });
+    setFont(ctx, dateValueSize, d.font.stack, '400');
+    const dateValueW = measureTracked(ctx, dateValue, 0.6);
+    const dateStartX = boxR - 32 - dateLabelW - dateValueW - 8;
+    text(ctx, dateLabel, dateStartX, metaBaseline, {
+        size: metaSize,
+        stack: d.font.stack,
+        weight: '500',
+        color: accent,
+        tracking: 1,
+    });
+    text(ctx, dateValue, dateStartX + dateLabelW + 8, metaBaseline, {
+        size: dateValueSize,
+        stack: d.font.stack,
+        weight: '400',
+        color: ink,
+        tracking: 0.6,
+    });
+}
+
+/**
  * 模板 12 · 晋江文案
  * 青绿书页：作者专栏 / 作品信息 / 收藏数据 / 最近更新 + 目录 + 文案正文。
  * 「类型」后面的内容由用户在「微调 · 文案」里自己填；
@@ -3272,6 +3831,22 @@ const TEMPLATES = [
         defaults: { paper: '#FFFFFF', ink: '#3A3A3A', accent: '#5BA58F' },
         layout: layoutJinjiangBlurb,
         draw: drawJinjiangBlurb,
+    },
+    {
+        id: 'prose',
+        name: '散文',
+        desc: '对话名居左 · 署名居右 · 首行缩进',
+        defaults: { paper: '#FBFBF9', ink: '#33475B', accent: '#33475B' },
+        layout: layoutProse,
+        draw: drawProse,
+    },
+    {
+        id: 'intel',
+        name: '情报档案',
+        desc: '档案字段 · 强调色边框 · 头像',
+        defaults: { paper: '#FDFBF7', ink: '#3B322D', accent: '#A45050' },
+        layout: layoutIntel,
+        draw: drawIntel,
     },
 ];
 
