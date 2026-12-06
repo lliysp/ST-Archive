@@ -7345,13 +7345,492 @@ const quoteArchive = (function () {
     // 不必等开关回调（此时同步引擎本来也还没启动）。
     if (!readFeatureSettings().bookmarkEnabled) setBookmarkUiHidden(true);
 
+    // ==================================================
+    // 当前楼层文字替换（点楼层号改本层正文）
+    // --------------------------------------------------
+    // 入口：酒馆原生 .mesIDDisplay（需开启「显示消息 ID」），不自造按钮
+    // 数据：只改 ctx.chat[mesid].mes，不碰 DOM 正文
+    // 保存：updateMessageBlock + MESSAGE_EDITED / MESSAGE_UPDATED + ctx.saveChat()
+    // 撤销：内存一层；不落盘、不轮询、不加定时器 / Observer
+    // 首楼（mesid 0）直接排除：它的渲染会回写宏，不接这个雷
+    // ==================================================
+
+    const FLOOR_REPLACE_CONTEXT = 24;      // 预览上下文长度
+    const FLOOR_REPLACE_MAX_MATCHES = 500; // 防御：超长文本不渲染上万行
+
+    const floorReplace = {
+        started: false,
+        abort: null,
+        viewportAbort: null,
+        dialog: null,
+        els: null,
+        target: null,   // { mesid, chatKey, name }
+        matches: [],    // [{ start, end, checked, protected }]
+        undo: null,     // { chatKey, mesid, swipeId, before, after }
+        busy: false,
+    };
+
+    function escapeReplaceHtml(value) {
+        return String(value ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+    }
+
+    // 不允许命中的区间：HTML 标签 <...> 与宏 {{...}}
+    function collectProtectedRanges(text) {
+        const ranges = [];
+        [/<[^>]*>/g, /\{\{[\s\S]*?\}\}/g].forEach(pattern => {
+            let match;
+            while ((match = pattern.exec(text))) {
+                ranges.push([match.index, match.index + match[0].length]);
+            }
+        });
+        return ranges;
+    }
+
+    function isProtectedRange(start, end, ranges) {
+        return ranges.some(([from, to]) => start < to && end > from);
+    }
+
+    // 精确、不重叠地收集命中（单字 / 词语 / 整句都走这一条）
+    function findLiteralMatches(text, needle) {
+        const out = [];
+        if (!needle) return out;
+        let from = 0;
+        while (out.length < FLOOR_REPLACE_MAX_MATCHES) {
+            const at = text.indexOf(needle, from);
+            if (at < 0) break;
+            out.push({ start: at, end: at + needle.length });
+            from = at + needle.length;
+        }
+        return out;
+    }
+
+    function getFloorReplaceMessage() {
+        const ctx = getChatContext();
+        const target = floorReplace.target;
+        if (!ctx || !target) return null;
+        const msg = ctx.chat?.[Number(target.mesid)];
+        return msg ? { ctx, msg } : null;
+    }
+
+    // 写数据 + 同步当前 swipe + 通知 + 重渲染 + 保存；保存抛错时恢复原文再抛
+    async function commitFloorText(ctx, mesid, nextText, fallbackText) {
+        const write = text => {
+            const target = ctx.chat?.[mesid];
+            if (!target) return false;
+            target.mes = text;
+            // swipe 里的正文是独立副本，不同步的话切一次 swipe 就回滚了
+            if (target.swipe_id !== undefined && Array.isArray(target.swipes)) {
+                target.swipes[target.swipe_id] = text;
+            }
+            if (ctx.chatMetadata) ctx.chatMetadata.tainted = true;
+            return true;
+        };
+
+        if (!write(nextText)) throw new Error('message missing');
+
+        ctx.eventSource?.emit?.(ctx.eventTypes?.MESSAGE_EDITED, mesid);
+        ctx.updateMessageBlock?.(mesid, ctx.chat?.[mesid]);
+        ctx.eventSource?.emit?.(ctx.eventTypes?.MESSAGE_UPDATED, mesid);
+
+        try {
+            await ctx.saveChat();
+        } catch (error) {
+            // 保存失败：正文退回修改前，避免页面显示与实际存档不一致
+            write(fallbackText);
+            ctx.updateMessageBlock?.(mesid, ctx.chat?.[mesid]);
+            ctx.eventSource?.emit?.(ctx.eventTypes?.MESSAGE_UPDATED, mesid);
+            try { await ctx.saveChat(); } catch (restoreError) { /* 忽略 */ }
+            throw error;
+        }
+
+        // 个别监听器可能在保存前后再改一次正文，撤销指纹以回读为准
+        return String(ctx.chat?.[mesid]?.mes ?? nextText);
+    }
+
+    function renderFloorReplaceList() {
+        const els = floorReplace.els;
+        if (!els) return;
+
+        const picked = floorReplace.matches.filter(item => item.checked).length;
+        const skipped = floorReplace.matches.filter(item => item.protected).length;
+        els.count.textContent = floorReplace.matches.length
+            ? `共 ${floorReplace.matches.length} 处，已选 ${picked} 处${skipped ? `（${skipped} 处含标签/宏，已跳过）` : ''}`
+            : '没有命中';
+
+        const text = els.sourceText || '';
+        els.list.innerHTML = floorReplace.matches.length
+            ? floorReplace.matches.map((item, index) => {
+                const from = Math.max(0, item.start - FLOOR_REPLACE_CONTEXT);
+                const to = Math.min(text.length, item.end + FLOOR_REPLACE_CONTEXT);
+                const lead = from > 0 ? '…' : '';
+                const trail = to < text.length ? '…' : '';
+                return `
+                    <label class="sa-fr-row${item.protected ? ' is-protected' : ''}">
+                        <input type="checkbox" data-index="${index}"${item.checked ? ' checked' : ''}
+                            ${item.protected ? 'disabled' : ''}>
+                        <span class="sa-fr-ctx">${lead}${escapeReplaceHtml(text.slice(from, item.start))}<mark class="sa-fr-hit">${escapeReplaceHtml(text.slice(item.start, item.end))}</mark>${escapeReplaceHtml(text.slice(item.end, to))}${trail}</span>
+                    </label>`;
+            }).join('')
+            : '<div class="sa-fr-empty">没有找到匹配的文字</div>';
+
+        els.all.disabled = !floorReplace.matches.some(item => !item.protected);
+        els.none.disabled = !floorReplace.matches.some(item => item.checked);
+        els.do.disabled = !picked || floorReplace.busy;
+        els.undo.disabled = !floorReplace.undo || floorReplace.busy;
+    }
+
+    function rebuildFloorReplaceMatches() {
+        const els = floorReplace.els;
+        if (!els) return;
+
+        const state = getFloorReplaceMessage();
+        if (!state) {
+            els.sourceText = '';
+            floorReplace.matches = [];
+            renderFloorReplaceList();
+            return;
+        }
+
+        const text = String(state.msg.mes ?? '');
+        const needle = els.find.value;      // 不 trim：要的是精确匹配
+        const protectedRanges = collectProtectedRanges(text);
+        els.sourceText = text;
+
+        floorReplace.matches = findLiteralMatches(text, needle).map(item => {
+            const blocked = isProtectedRange(item.start, item.end, protectedRanges);
+            return { ...item, protected: blocked, checked: !blocked };
+        });
+
+        renderFloorReplaceList();
+    }
+
+    function buildFloorReplaceDialog() {
+        if (floorReplace.dialog) return floorReplace.dialog;
+
+        const dialog = document.createElement('dialog');
+        dialog.id = 'sa-fr-dialog';
+        dialog.innerHTML = `
+            <div class="sa-fr-panel">
+                <div class="sa-fr-head">
+                    <div class="sa-fr-title">替换本层文字<span class="sa-fr-sub"></span></div>
+                    <button type="button" class="sa-fr-close" title="关闭" aria-label="关闭">&times;</button>
+                </div>
+                <div class="sa-fr-fields">
+                    <label>查找<input type="text" class="sa-fr-find" placeholder="单字 / 词语 / 整句" spellcheck="false"></label>
+                    <label>替换<input type="text" class="sa-fr-replace" placeholder="留空 = 删除匹配内容" spellcheck="false"></label>
+                </div>
+                <div class="sa-fr-bar">
+                    <span class="sa-fr-count">没有命中</span>
+                    <button type="button" class="sa-fr-all">全选</button>
+                    <button type="button" class="sa-fr-none">全不选</button>
+                </div>
+                <div class="sa-fr-list"></div>
+                <div class="sa-fr-foot">
+                    <button type="button" class="sa-fr-undo" disabled>撤销</button>
+                    <button type="button" class="sa-fr-do" disabled>执行替换</button>
+                </div>
+            </div>`;
+        document.body.appendChild(dialog);
+
+        floorReplace.dialog = dialog;
+        floorReplace.els = {
+            sub: dialog.querySelector('.sa-fr-sub'),
+            find: dialog.querySelector('.sa-fr-find'),
+            replace: dialog.querySelector('.sa-fr-replace'),
+            count: dialog.querySelector('.sa-fr-count'),
+            list: dialog.querySelector('.sa-fr-list'),
+            all: dialog.querySelector('.sa-fr-all'),
+            none: dialog.querySelector('.sa-fr-none'),
+            do: dialog.querySelector('.sa-fr-do'),
+            undo: dialog.querySelector('.sa-fr-undo'),
+            sourceText: '',
+        };
+
+        const els = floorReplace.els;
+
+        // 输入即扫：纯 indexOf，量级几千字，不需要防抖 / 定时器
+        els.find.addEventListener('input', () => {
+            rebuildFloorReplaceMatches();
+        });
+
+        els.list.addEventListener('change', event => {
+            const input = event.target.closest?.('input[data-index]');
+            if (!input) return;
+            const item = floorReplace.matches[Number(input.dataset.index)];
+            if (!item || item.protected) return;
+            item.checked = input.checked;
+            renderFloorReplaceList();
+        });
+
+        els.all.addEventListener('click', () => {
+            floorReplace.matches.forEach(item => { if (!item.protected) item.checked = true; });
+            renderFloorReplaceList();
+        });
+
+        els.none.addEventListener('click', () => {
+            floorReplace.matches.forEach(item => { item.checked = false; });
+            renderFloorReplaceList();
+        });
+
+        els.do.addEventListener('click', () => { applyFloorReplace(); });
+        els.undo.addEventListener('click', () => { undoFloorReplace(); });
+        dialog.querySelector('.sa-fr-close').addEventListener('click', () => closeFloorReplaceDialog());
+
+        // 浏览器自带的 Esc 关闭也要收掉视口监听
+        dialog.addEventListener('close', () => { unbindFloorReplaceViewport(); });
+
+        return dialog;
+    }
+
+    // 手机软键盘 / 地址栏会改可视视口：开着窗口期间临时跟随，关掉就撤
+    function bindFloorReplaceViewport() {
+        unbindFloorReplaceViewport();
+        floorReplace.viewportAbort = new AbortController();
+        const { signal } = floorReplace.viewportAbort;
+        const pin = () => pinLayerToVisibleViewport(floorReplace.dialog);
+        pin();
+        window.addEventListener('resize', pin, { signal });
+        window.visualViewport?.addEventListener?.('resize', pin, { signal });
+        window.visualViewport?.addEventListener?.('scroll', pin, { signal });
+    }
+
+    function unbindFloorReplaceViewport() {
+        floorReplace.viewportAbort?.abort();
+        floorReplace.viewportAbort = null;
+    }
+
+    function openFloorReplaceDialog() {
+        const dialog = buildFloorReplaceDialog();
+        if (typeof dialog.showModal === 'function') {
+            if (!dialog.open) {
+                try { dialog.showModal(); } catch (error) { dialog.setAttribute('open', ''); }
+            }
+        } else {
+            dialog.setAttribute('open', '');
+        }
+        bindFloorReplaceViewport();
+    }
+
+    function closeFloorReplaceDialog(clearTarget = false) {
+        unbindFloorReplaceViewport();
+        const dialog = floorReplace.dialog;
+        if (dialog?.open && typeof dialog.close === 'function') {
+            try { dialog.close(); } catch (error) { /* 忽略 */ }
+        }
+        dialog?.removeAttribute('open');
+        if (clearTarget) {
+            floorReplace.target = null;
+            floorReplace.matches = [];
+        }
+    }
+
+    function openFloorReplaceForMes(mesid) {
+        // 原生编辑器正开着时先让路，避免两边各写一份正文
+        if (document.getElementById('curEditTextarea')) {
+            showArchiveToast('info', '请先结束正在编辑的消息');
+            return;
+        }
+
+        const ctx = getChatContext();
+        const msg = ctx?.chat?.[Number(mesid)];
+        if (!msg) {
+            showArchiveToast('info', '这条楼层还没进入聊天数据');
+            return;
+        }
+        if (msg.extra?.display_text) {
+            showArchiveToast('info', '这条消息由 display_text 接管显示，改正文看不到变化');
+            return;
+        }
+
+        const chatInfo = getCurrentChatInfo();
+        floorReplace.target = {
+            mesid,
+            chatKey: chatInfo.key,
+            name: String(msg.name || chatInfo.charName || ''),
+        };
+        floorReplace.matches = [];
+
+        buildFloorReplaceDialog();
+        const els = floorReplace.els;
+        els.find.value = '';
+        els.replace.value = '';
+        els.sub.textContent = `${floorReplace.target.name} · #${mesid}`;
+        els.sourceText = '';
+        renderFloorReplaceList();
+        openFloorReplaceDialog();
+        els.find.focus();
+    }
+
+    async function applyFloorReplace() {
+        if (floorReplace.busy || !floorReplace.target) return;
+
+        const state = getFloorReplaceMessage();
+        if (!state) {
+            showArchiveToast('info', '这条楼层已经不在当前聊天里了');
+            closeFloorReplaceDialog(true);
+            return;
+        }
+
+        const { ctx, msg } = state;
+        if (getCurrentChatInfo().key !== floorReplace.target.chatKey) {
+            showArchiveToast('info', '已经换了聊天，操作取消');
+            closeFloorReplaceDialog(true);
+            return;
+        }
+        if (typeof ctx.saveChat !== 'function' || typeof ctx.updateMessageBlock !== 'function') {
+            showArchiveToast('error', '酒馆缺少保存/重渲染接口，替换已取消');
+            return;
+        }
+
+        const els = floorReplace.els;
+        const needle = els.find.value;
+        const picked = floorReplace.matches.filter(item => item.checked && !item.protected);
+        if (!needle || !picked.length) {
+            showArchiveToast('info', '还没有勾选任何一处');
+            return;
+        }
+
+        const mesid = Number(floorReplace.target.mesid);
+        const before = String(msg.mes ?? '');
+        // 扫描后正文可能被别处改过：偏移必须仍然对得上
+        if (!picked.every(item => before.slice(item.start, item.end) === needle)) {
+            rebuildFloorReplaceMatches();
+            showArchiveToast('info', '正文刚刚变过，已重新扫描，请再确认一次');
+            return;
+        }
+
+        const replacement = els.replace.value;
+        let nextText = before;
+        [...picked].sort((a, b) => b.start - a.start).forEach(item => {
+            nextText = nextText.slice(0, item.start) + replacement + nextText.slice(item.end);
+        });
+
+        floorReplace.busy = true;
+        renderFloorReplaceList();
+        try {
+            const after = await commitFloorText(ctx, mesid, nextText, before);
+            floorReplace.undo = {
+                chatKey: floorReplace.target.chatKey,
+                mesid: floorReplace.target.mesid,
+                swipeId: ctx.chat?.[mesid]?.swipe_id,
+                before,
+                after,
+            };
+            showArchiveToast('success', `已替换 ${picked.length} 处`);
+            rebuildFloorReplaceMatches();
+        } catch (error) {
+            console.warn('[ST-档案馆] 替换楼层文字失败', error);
+            showArchiveToast('error', '替换保存失败，已恢复原文');
+        } finally {
+            floorReplace.busy = false;
+            renderFloorReplaceList();
+        }
+    }
+
+    async function undoFloorReplace() {
+        const undo = floorReplace.undo;
+        if (!undo || floorReplace.busy) return;
+
+        const ctx = getChatContext();
+        if (!ctx) return;
+        if (getCurrentChatInfo().key !== undo.chatKey) {
+            showArchiveToast('info', '已经换了聊天，没法撤销');
+            return;
+        }
+
+        const msg = ctx.chat?.[Number(undo.mesid)];
+        if (!msg) {
+            showArchiveToast('info', '这条楼层已经不在了');
+            return;
+        }
+        // 只恢复本次替换：替换后又被改过、或换了 swipe，就拒绝覆盖
+        if (String(msg.mes ?? '') !== undo.after) {
+            showArchiveToast('info', '这条消息替换后又被改过，撤销会覆盖新内容，已取消');
+            return;
+        }
+        if (msg.swipe_id !== undo.swipeId) {
+            showArchiveToast('info', '已经切到别的 swipe，撤销会改错版本，已取消');
+            return;
+        }
+        if (typeof ctx.saveChat !== 'function' || typeof ctx.updateMessageBlock !== 'function') {
+            showArchiveToast('error', '酒馆缺少保存/重渲染接口，撤销已取消');
+            return;
+        }
+
+        floorReplace.busy = true;
+        renderFloorReplaceList();
+        try {
+            await commitFloorText(ctx, Number(undo.mesid), undo.before, undo.after);
+            floorReplace.undo = null;
+            showArchiveToast('success', '已撤销');
+            rebuildFloorReplaceMatches();
+        } catch (error) {
+            console.warn('[ST-档案馆] 撤销楼层替换失败', error);
+            showArchiveToast('error', '撤销保存失败，已保持替换后的正文');
+        } finally {
+            floorReplace.busy = false;
+            renderFloorReplaceList();
+        }
+    }
+
+    function handleFloorNumberClick(event) {
+        if (!floorReplace.started) return;
+        if (typeof event.button === 'number' && event.button !== 0) return;
+
+        const display = event.target.closest?.('.mesIDDisplay');
+        if (!display) return;
+
+        const mes = display.closest('.mes');
+        if (!mes || mes.closest('.template_element') || mes.closest('#message_template')) return;
+
+        const mesid = String(mes.getAttribute('mesid') ?? '').trim();
+        if (!/^\d+$/.test(mesid)) return;
+        // 首楼（mesid 0）不支持：渲染时会回写宏，直接从入口排除
+        if (Number(mesid) === 0) return;
+
+        event.preventDefault();
+        event.stopPropagation();
+        openFloorReplaceForMes(mesid);
+    }
+
+    function startFloorReplace() {
+        if (floorReplace.started) return;
+        floorReplace.started = true;
+
+        floorReplace.abort = new AbortController();
+        // 只挂一个委托 click：入口是酒馆自带的楼层号，不需要额外按钮
+        document.body.addEventListener('click', handleFloorNumberClick, { signal: floorReplace.abort.signal });
+    }
+
+    function stopFloorReplace() {
+        if (!floorReplace.started) return;
+        floorReplace.started = false;
+
+        floorReplace.abort?.abort();
+        floorReplace.abort = null;
+
+        closeFloorReplaceDialog(true);
+        floorReplace.dialog?.remove();
+        floorReplace.dialog = null;
+        floorReplace.els = null;
+        floorReplace.undo = null;
+        floorReplace.matches = [];
+    }
+
     return {
         startBookmark,
         stopBookmark,
         startPlotIndex,
         stopPlotIndex,
+        startFloorReplace,
+        stopFloorReplace,
         isBookmarkRunning: () => bookmarkStarted,
         isPlotRunning: () => plotIndexStarted,
+        isFloorReplaceRunning: () => floorReplace.started,
     };
 })();
 
@@ -7406,6 +7885,9 @@ function stopExportModule() {
 
             if (enabled.plotIndexEnabled) quoteArchive.startPlotIndex();
             else quoteArchive.stopPlotIndex();
+
+            if (enabled.floorReplaceEnabled) quoteArchive.startFloorReplace();
+            else quoteArchive.stopFloorReplace();
         } catch (error) {
             console.warn('[ST-档案馆] 应用功能开关失败', error);
         }

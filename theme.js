@@ -137,11 +137,11 @@ function saveTheme(theme) {
 }
 
 // ============================================================
-// 功能开关（首页 / 剧情索引 / 书签收藏 / 手机自绘手柄）
+// 功能开关（首页 / 剧情索引 / 书签收藏 / 手机自绘手柄 / 楼层改字）
 // ------------------------------------------------------------
 // 配置写在 extension_settings["ST-Archive"]：
 //   { homeEnabled: true, plotIndexEnabled: true, bookmarkEnabled: true,
-//     mobileSelectionEnabled: true }
+//     mobileSelectionEnabled: true, floorReplaceEnabled: true }
 // 老用户的配置里没有这些字段（或值非法）时一律按 true 处理，
 // 保证升级后默认体验与之前完全一致。
 // ============================================================
@@ -153,6 +153,7 @@ const FEATURE_DEFAULTS = Object.freeze({
     plotIndexEnabled: true,
     bookmarkEnabled: true,
     mobileSelectionEnabled: true,
+    floorReplaceEnabled: true,
 });
 
 const FEATURE_KEYS = Object.keys(FEATURE_DEFAULTS);
@@ -494,6 +495,11 @@ function buildSettingsPanel() {
                     <input type="checkbox" data-feature="mobileSelectionEnabled">
                     <span class="sa-feature-name">划词</span>
                     <span class="sa-feature-desc">手机自绘选区手柄</span>
+                </label>
+                <label class="sa-feature-row">
+                    <input type="checkbox" data-feature="floorReplaceEnabled">
+                    <span class="sa-feature-name">改字</span>
+                    <span class="sa-feature-desc">点击楼层号替换本层文字（需开启「显示消息 ID」）</span>
                 </label>
                 <p class="sa-theme-hint">关闭后立即生效；已有书签不会删除，重新开启后自动恢复。</p>
             </div>
