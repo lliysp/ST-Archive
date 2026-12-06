@@ -3404,9 +3404,7 @@ const ZHIHU_BODY_TOP = 470;     // 灰块顶边
 const ZHIHU_BODY_MIN_H = 760;   // 短文本时灰块高度
 const ZHIHU_FOOT_H = 345;       // 灰块底边到卡片底边
 const ZHIHU_TEXT_INSET = 56;    // 灰块内正文左右留白（含蓝条）
-// 知乎是 UI 风格，模板内固定用无衬线，不跟「字体」设置走
-const ZHIHU_STACK = "'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans SC','Source Han Sans SC',sans-serif";
-// 引号单独用衬线，弧形更像设计稿
+// 引号单独用衬线，弧形更像设计稿（这是一个符号，不跟「字体」设置走）
 const ZHIHU_QUOTE_STACK = "'Songti SC','SimSun','Noto Serif SC',serif";
 
 function layoutZhihu(ctx, d, maxHeight) {
@@ -3423,7 +3421,7 @@ function layoutZhihu(ctx, d, maxHeight) {
         const size = fitSingleLine(ctx, display, {
             size: 56 * scale,
             width: textWidth,
-            stack: ZHIHU_STACK,
+            stack: d.font.stack,
             weight: '400',
             tracking: 1,
             minSize: 30,
@@ -3435,7 +3433,7 @@ function layoutZhihu(ctx, d, maxHeight) {
             maxHeight: Math.max(120, avail - 200),
             size: 38 * scale,
             lineHeight: 1.85,
-            stack: ZHIHU_STACK,
+            stack: d.font.stack,
             weight: '400',
             tracking: 0.5,
         });
@@ -3480,7 +3478,7 @@ function drawZhihu(ctx, d, t, layout) {
 
     const shelfText = '加入书架';
     const shelfSize = 34 * scale;
-    setFont(ctx, shelfSize, ZHIHU_STACK, '500');
+    setFont(ctx, shelfSize, d.font.stack, '500');
     const shelfW = measureTracked(ctx, shelfText, 0.5);
     const dotsX = CARD_W - textX - 6;
     const shelfX = dotsX - 30 - shelfW;
@@ -3504,7 +3502,7 @@ function drawZhihu(ctx, d, t, layout) {
 
     text(ctx, shelfText, shelfX, shelfBaseline, {
         size: shelfSize,
-        stack: ZHIHU_STACK,
+        stack: d.font.stack,
         weight: '500',
         color: accent,
         tracking: 0.5,
@@ -3524,14 +3522,14 @@ function drawZhihu(ctx, d, t, layout) {
     const titleSize = fitSingleLine(ctx, title, {
         size: 60 * scale,
         width: CARD_W - textX * 2,
-        stack: ZHIHU_STACK,
+        stack: d.font.stack,
         weight: '600',
         tracking: 0,
         minSize: 30,
     });
     text(ctx, title, textX, 240, {
         size: titleSize,
-        stack: ZHIHU_STACK,
+        stack: d.font.stack,
         weight: '600',
         color: ink,
     });
@@ -3550,7 +3548,7 @@ function drawZhihu(ctx, d, t, layout) {
         ctx.restore();
         text(ctx, 'char头像', avatarCX, avatarCY + 8, {
             size: 18 * scale,
-            stack: ZHIHU_STACK,
+            stack: d.font.stack,
             weight: '400',
             color: grayText,
             align: 'center',
@@ -3558,7 +3556,7 @@ function drawZhihu(ctx, d, t, layout) {
     }
     text(ctx, d.char || '未知角色', avatarCX + avatarR + 18, avatarCY + 12, {
         size: 38 * scale,
-        stack: ZHIHU_STACK,
+        stack: d.font.stack,
         weight: '400',
         color: grayText,
     });
@@ -3575,7 +3573,7 @@ function drawZhihu(ctx, d, t, layout) {
     ctx.restore();
     text(ctx, `${typeText}  |  ${statsText}`, textX, 418, {
         size: 32 * scale,
-        stack: ZHIHU_STACK,
+        stack: d.font.stack,
         weight: '400',
         color: grayText,
         tracking: 0.5,
@@ -3606,14 +3604,14 @@ function drawZhihu(ctx, d, t, layout) {
         const baseline = bodyTop + bodyH / 2 + layout.block.size * 0.34;
         text(ctx, layout.block.lines[0], boxLeft + 8 + (boxW - 8) / 2, baseline, {
             size: layout.block.size,
-            stack: ZHIHU_STACK,
+            stack: d.font.stack,
             weight: '400',
             color: ink,
             align: 'center',
         });
     } else {
         drawTextBlock(ctx, layout.block, textLeft, bodyTop + 150, {
-            stack: ZHIHU_STACK,
+            stack: d.font.stack,
             weight: '400',
             color: ink,
             tracking: 0.5,
@@ -3624,7 +3622,7 @@ function drawZhihu(ctx, d, t, layout) {
     const stamp = [formatDateTime(d.time), d.mesid ? `#${d.mesid}` : ''].filter(Boolean).join(' · ');
     text(ctx, stamp, textX, bodyBottom + 34, {
         size: 28 * scale,
-        stack: ZHIHU_STACK,
+        stack: d.font.stack,
         weight: '400',
         color: grayText,
     });
@@ -3633,15 +3631,15 @@ function drawZhihu(ctx, d, t, layout) {
     const commentSize = 44 * scale;
     text(ctx, '评论', textX, bodyBottom + 147, {
         size: commentSize,
-        stack: ZHIHU_STACK,
+        stack: d.font.stack,
         weight: '600',
         color: ink,
     });
-    setFont(ctx, commentSize, ZHIHU_STACK, '600');
+    setFont(ctx, commentSize, d.font.stack, '600');
     const commentLabelW = measureTracked(ctx, '评论', 0);
     text(ctx, String(d.decor.zhihuComments || '520'), textX + commentLabelW + 14, bodyBottom + 147, {
         size: commentSize,
-        stack: ZHIHU_STACK,
+        stack: d.font.stack,
         weight: '600',
         color: ink,
     });
@@ -3663,7 +3661,7 @@ function drawZhihu(ctx, d, t, layout) {
         ctx.restore();
         text(ctx, 'user头像', userCX, userCY + 7, {
             size: 15 * scale,
-            stack: ZHIHU_STACK,
+            stack: d.font.stack,
             weight: '400',
             color: grayText,
             align: 'center',
@@ -3679,7 +3677,7 @@ function drawZhihu(ctx, d, t, layout) {
     ctx.restore();
     text(ctx, '写评论', pillLeft + 36, rowTop + rowH / 2 + 11, {
         size: 30 * scale,
-        stack: ZHIHU_STACK,
+        stack: d.font.stack,
         weight: '400',
         color: grayText,
     });
