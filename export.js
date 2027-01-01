@@ -19,9 +19,14 @@ const CARD = 1080; // 兼容旧调用：默认设计宽度
 const CARD_W = 1080; // 卡片逻辑宽度；宽度不是硬约束，模板按它布局
 const CARD_H_MIN = 1080; // 短文本仍保持方形
 const CARD_H_MAX = 1920; // 16:9 竖屏上限；导出最高 3840，避开 iOS 4096 限制
+const CARD_LONG_H_MAX = 24000; // 长图模板的逻辑高度上限；超过后仍按原规则缩字/省略
 const STATE_KEY = 'st_archive'; // 与 index.js 的 ARCHIVE_STATE_KEY 保持一致
 const EXPORT_SETTINGS_KEY = 'st_archive_export'; // 导出偏好（模板/字号/字体/配色）
 const EXPORT_PIXEL_RATIO = 2; // 导出倍率：1080 → 2160，最高 2160×3840
+const LONG_EXPORT_MAX_HEIGHT = 16000; // 长图沿用 2×；超过边长/面积上限时自动降低倍率
+const LONG_EXPORT_MAX_PIXELS = 16000000; // iOS Safari 的单 canvas 面积上限约 16.8M 像素
+const LONG_PREVIEW_MAX_HEIGHT = 8192;
+const LONG_PREVIEW_MAX_PIXELS = 12000000;
 const TOAST_MS = 2200;
 
 // 设计稿里固定出现的装饰文案：这里的文字作为默认值，用户可在「微调 · 文案」里改写
@@ -4099,6 +4104,7 @@ const TEMPLATES = [
         id: 'jinjiang',
         name: '晋江评论',
         desc: '书评界面 · 章评标签',
+        longImage: true,
         defaults: { paper: '#FFFFFF', ink: '#3A3A3A', accent: '#5BA58F' },
         layout: layoutJinjiang,
         draw: drawJinjiang,
@@ -4107,6 +4113,7 @@ const TEMPLATES = [
         id: 'ticket',
         name: '取餐码',
         desc: '奶茶小票 · 杯型糖度',
+        longImage: true,
         defaults: { paper: '#F7F1E6', ink: '#2F2A26', accent: '#C0453B' },
         layout: layoutTicket,
         draw: drawTicket,
@@ -4115,6 +4122,7 @@ const TEMPLATES = [
         id: 'dynamic',
         name: '歌词本',
         desc: '青绿歌词页 · 时间戳',
+        longImage: true,
         defaults: { paper: '#0D7C8B', ink: '#F3FAFA', accent: '#9CE0E4' },
         layout: layoutDynamic,
         draw: drawDynamic,
@@ -4123,6 +4131,7 @@ const TEMPLATES = [
         id: 'novel',
         name: '小说阅读',
         desc: '章节正文 · 阅读进度 · 长文本更佳',
+        longImage: true,
         defaults: { paper: '#F7F7F5', ink: '#2F2F2F', accent: '#5BA58F' },
         layout: layoutNovel,
         draw: drawNovel,
@@ -4131,6 +4140,7 @@ const TEMPLATES = [
         id: 'jjblurb',
         name: '晋江文案',
         desc: '作者专栏 · 文案页',
+        longImage: true,
         defaults: { paper: '#FFFFFF', ink: '#3A3A3A', accent: '#5BA58F' },
         layout: layoutJinjiangBlurb,
         draw: drawJinjiangBlurb,
@@ -4139,6 +4149,7 @@ const TEMPLATES = [
         id: 'prose',
         name: '散文',
         desc: '对话名居左 · 署名居右 · 首行缩进',
+        longImage: true,
         defaults: { paper: '#FBFBF9', ink: '#33475B', accent: '#33475B' },
         layout: layoutProse,
         draw: drawProse,
@@ -4147,6 +4158,7 @@ const TEMPLATES = [
         id: 'zhihu',
         name: '知乎',
         desc: '问答页 · 蓝条引文 · 评论入口',
+        longImage: true,
         defaults: { paper: '#FFFFFF', ink: '#1A1A1A', accent: '#0372F1' },
         layout: layoutZhihu,
         draw: drawZhihu,
@@ -4163,6 +4175,40 @@ const TEMPLATES = [
 ];
 
 const TEMPLATE_BY_ID = TEMPLATES.reduce((acc, item) => { acc[item.id] = item; return acc; }, {});
+
+/**
+ * 长图模板沿用 2× 导出；页面过高时只降分辨率，不减少画布上的内容。
+ * 这样 24000 逻辑高度的长图也不会超过单张 canvas 的 16000px 边长与 16M 像素。
+ */
+function exportSpecFor(template, layout) {
+    const height = Math.max(1, layout.height);
+    if (!template?.longImage) {
+        return {
+            pixelWidth: CARD_W * EXPORT_PIXEL_RATIO,
+            pixelHeight: Math.round(height * EXPORT_PIXEL_RATIO),
+        };
+    }
+    const ratio = Math.min(
+        EXPORT_PIXEL_RATIO,
+        LONG_EXPORT_MAX_HEIGHT / height,
+        Math.sqrt(LONG_EXPORT_MAX_PIXELS / (CARD_W * height)),
+    );
+    const pixelWidth = Math.max(1, Math.round(CARD_W * ratio));
+    return {
+        pixelWidth,
+        // 与 renderCard 的取整方式一致，预览标题里的尺寸就是下载图片的真实尺寸。
+        pixelHeight: Math.max(1, Math.round(height * pixelWidth / CARD_W)),
+    };
+}
+
+/** 微调/放大/预览的 canvas 像素宽度；长图只降采样显示，排版结果仍是同一份。 */
+function previewCanvasWidth(template, layout, desiredWidth) {
+    if (!template?.longImage) return desiredWidth;
+    const heightPerPixel = Math.max(0.0001, layout.height / CARD_W);
+    const widthByHeight = LONG_PREVIEW_MAX_HEIGHT / heightPerPixel;
+    const widthByArea = Math.sqrt(LONG_PREVIEW_MAX_PIXELS / heightPerPixel);
+    return Math.max(180, Math.round(Math.min(desiredWidth, widthByHeight, widthByArea)));
+}
 
 function makeTheme(template, colors) {
     const base = template.defaults;
@@ -4214,7 +4260,8 @@ function layoutCard(templateId, data, appearance, options = {}) {
     const template = TEMPLATE_BY_ID[templateId] || TEMPLATES[0];
     const font = FONT_BY_KEY[appearance?.fontKey] || FONT_STYLES[0];
     const step = SIZE_STEPS.find(item => item.key === appearance?.sizeKey) || SIZE_STEPS[1];
-    const maxHeight = Math.max(CARD_H_MIN, Math.min(CARD_H_MAX, options.maxHeight ?? CARD_H_MAX));
+    const heightLimit = template.longImage ? CARD_LONG_H_MAX : CARD_H_MAX;
+    const maxHeight = Math.max(CARD_H_MIN, Math.min(heightLimit, options.maxHeight ?? heightLimit));
     const ctx = getMeasureContext();
     const layout = template.layout(ctx, {
         ...data,
@@ -4241,8 +4288,9 @@ function renderCard(canvas, pixelWidth, templateId, data, appearance, options = 
     const step = SIZE_STEPS.find(item => item.key === appearance?.sizeKey) || SIZE_STEPS[1];
     const theme = makeTheme(template, appearance?.colors);
 
+    const heightLimit = template.longImage ? CARD_LONG_H_MAX : CARD_H_MAX;
     const maxHeight = options.autoHeight
-        ? Math.max(CARD_H_MIN, Math.min(CARD_H_MAX, options.maxHeight ?? CARD_H_MAX))
+        ? Math.max(CARD_H_MIN, Math.min(heightLimit, options.maxHeight ?? heightLimit))
         : CARD_H_MIN;
     const layout = options.layout || layoutCard(templateId, data, appearance, { maxHeight });
 
@@ -4714,6 +4762,33 @@ const UI_CSS = `
     border-radius: 8px;
     box-shadow: 0 12px 44px rgba(0, 0, 0, .45);
 }
+#sa-export-overlay .sa-zoom.is-long {
+    align-items: flex-start;
+    justify-content: flex-start;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 56px 12px 20px;
+    -webkit-overflow-scrolling: touch;
+}
+#sa-export-overlay .sa-zoom.is-long canvas {
+    flex: 0 0 auto;
+    max-height: none;
+    margin: 0 auto;
+    cursor: default;
+}
+#sa-export-overlay .sa-zoom-close {
+    position: absolute;
+    top: 10px; right: 10px;
+    z-index: 2;
+    display: flex; align-items: center; justify-content: center;
+    width: 40px; height: 40px;
+    padding: 0; border: 1px solid rgba(255, 255, 255, .28);
+    border-radius: 50%;
+    background: rgba(24, 18, 16, .78);
+    color: #fff;
+    font-family: inherit; font-size: 22px; line-height: 1;
+    cursor: pointer;
+}
 #sa-export-overlay .sa-rows { display: flex; flex-direction: column; gap: 12px; }
 #sa-export-overlay .sa-row {
     display: flex; align-items: center; gap: 10px;
@@ -4866,6 +4941,19 @@ const UI_CSS = `
     border-radius: 8px;
     box-shadow: 0 8px 28px rgba(60, 40, 30, .18);
     background: #fff;
+}
+#sa-export-overlay .sa-preview-wrap.is-long {
+    display: block;
+    max-height: 62vh;
+    max-height: 62dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 4px 0 10px;
+    -webkit-overflow-scrolling: touch;
+}
+#sa-export-overlay .sa-preview-wrap.is-long canvas {
+    max-height: none;
+    margin: 0 auto;
 }
 
 /* 底部按钮 */
@@ -5071,7 +5159,10 @@ class ExportPanel {
                 </div>
                 <div class="sa-export-foot"></div>
                 <div class="sa-toast" role="status"></div>
-                <div class="sa-zoom"><canvas></canvas></div>
+                <div class="sa-zoom">
+                    <button type="button" class="sa-zoom-close" aria-label="关闭" title="关闭">&times;</button>
+                    <canvas></canvas>
+                </div>
             </div>
         `;
         document.body.appendChild(dialog);
@@ -5086,15 +5177,26 @@ class ExportPanel {
         this.$steps = Array.from(dialog.querySelectorAll('.sa-step'));
         this.$textRow = dialog.querySelector('.sa-row[data-row="text"]');
         this.$texts = dialog.querySelector('.sa-texts');
+        this.$hint = dialog.querySelector('.sa-hint');
         this.$adjustPreview = dialog.querySelector('.sa-adjust-preview canvas');
+        this.$previewWrap = dialog.querySelector('.sa-preview-wrap');
         this.$previewCanvas = dialog.querySelector('.sa-preview-wrap canvas');
         this.$zoom = dialog.querySelector('.sa-zoom');
         this.$zoomCanvas = dialog.querySelector('.sa-zoom canvas');
+        this.$zoomClose = dialog.querySelector('.sa-zoom-close');
 
         dialog.querySelector('.sa-export-close').addEventListener('click', () => this.close());
         this.$back.addEventListener('click', () => this.goBack());
         this.$adjustPreview.addEventListener('click', () => this.openZoom());
-        this.$zoom.addEventListener('click', () => this.closeZoom());
+        this.$zoomClose.addEventListener('click', (event) => {
+            event.stopPropagation();
+            this.closeZoom();
+        });
+        this.$zoom.addEventListener('click', (event) => {
+            // 长图放大后要在画布上滑动阅读，只有点画布外的暗底或关闭按钮才收起。
+            if (this.$zoom.classList.contains('is-long') && event.target === this.$zoomCanvas) return;
+            this.closeZoom();
+        });
         dialog.addEventListener('click', (event) => {
             if (event.target === dialog) this.close();
         });
@@ -5147,7 +5249,7 @@ class ExportPanel {
                 <div class="sa-tpl-desc"></div>
             `;
             item.querySelector('.sa-tpl-name').textContent = template.name;
-            item.querySelector('.sa-tpl-desc').textContent = template.desc;
+            item.querySelector('.sa-tpl-desc').textContent = template.longImage ? `${template.desc} · 长图` : template.desc;
             item.addEventListener('click', () => this.selectTemplate(template.id));
             this.$grid.appendChild(item);
             this.thumbCanvases.set(template.id, item.querySelector('canvas'));
@@ -5436,7 +5538,7 @@ class ExportPanel {
             && cache.accent === colors.accent) {
             return cache.layout;
         }
-        const layout = layoutCard(id, data, appearance, { maxHeight: CARD_H_MAX });
+        const layout = layoutCard(id, data, appearance);
         this.layoutCache = {
             data,
             templateId: id,
@@ -5453,10 +5555,16 @@ class ExportPanel {
     repaintAdjust() {
         if (!this.data) return;
         requestAnimationFrame(() => {
+            const id = this.settings.templateId;
+            const template = TEMPLATE_BY_ID[id];
+            const layout = this.layoutFor(this.data);
             renderCard(
-                this.$adjustPreview, 720, this.settings.templateId, this.data,
-                this.appearanceFor(this.settings.templateId),
-                { autoHeight: true, layout: this.layoutFor(this.data) },
+                this.$adjustPreview,
+                previewCanvasWidth(template, layout, 720),
+                id,
+                this.data,
+                this.appearanceFor(id),
+                { autoHeight: true, layout },
             );
             this.updateTruncNote();
         });
@@ -5480,12 +5588,20 @@ class ExportPanel {
     // ---- 轻点放大（手机上看小字用） ----
     openZoom() {
         if (!this.data) return;
+        const id = this.settings.templateId;
+        const template = TEMPLATE_BY_ID[id];
+        const layout = this.layoutFor(this.data);
+        this.$zoom.classList.toggle('is-long', Boolean(template?.longImage));
         this.$zoom.classList.add('is-on');
+        this.$zoom.scrollTop = 0;
         requestAnimationFrame(() => {
             renderCard(
-                this.$zoomCanvas, 1320, this.settings.templateId, this.data,
-                this.appearanceFor(this.settings.templateId),
-                { autoHeight: true, layout: this.layoutFor(this.data) },
+                this.$zoomCanvas,
+                previewCanvasWidth(template, layout, 1320),
+                id,
+                this.data,
+                this.appearanceFor(id),
+                { autoHeight: true, layout },
             );
         });
     }
@@ -5515,6 +5631,11 @@ class ExportPanel {
             this.$title.textContent = '微调';
             const template = TEMPLATE_BY_ID[this.settings.templateId];
             this.$sub.textContent = template ? template.name : '';
+            if (this.$hint) {
+                this.$hint.textContent = template?.longImage
+                    ? '长图模板：正文优先按原字号向下延伸；配色可分别调整纸色、墨色与强调色；占位文案留空即恢复默认。'
+                    : '字形取决于当前系统已安装的字体；卡片会随正文自动长高，最高到手机一屏；配色可分别调整纸色、墨色与强调色；占位文案留空即恢复默认。';
+            }
             this.$foot.innerHTML = '';
             const btn = document.createElement('button');
             btn.type = 'button';
@@ -5532,9 +5653,8 @@ class ExportPanel {
         const template = TEMPLATE_BY_ID[this.settings.templateId];
         const appearance = this.appearanceFor(this.settings.templateId);
         const layout = this.layoutFor(this.data);
-        this.$sub.textContent = template
-            ? `${template.name} · ${CARD_W * EXPORT_PIXEL_RATIO}×${Math.round(layout.height * EXPORT_PIXEL_RATIO)} PNG`
-            : '';
+        const spec = exportSpecFor(template, layout);
+        this.$sub.textContent = template ? `${template.name} · ${spec.pixelWidth}×${spec.pixelHeight} PNG` : '';
         this.$foot.innerHTML = `
             <button type="button" class="sa-btn" data-act="back">返回调整</button>
             <button type="button" class="sa-btn is-primary" data-act="save">保存</button>
@@ -5542,10 +5662,16 @@ class ExportPanel {
         this.$foot.querySelector('[data-act="back"]').addEventListener('click', () => this.setStep('adjust'));
         this.$foot.querySelector('[data-act="save"]').addEventListener('click', (event) => this.handleSave(event.currentTarget));
 
-        renderCard(this.$previewCanvas, CARD_W, this.settings.templateId, this.data, appearance, {
-            autoHeight: true,
-            layout,
-        });
+        this.$previewWrap.classList.toggle('is-long', Boolean(template?.longImage));
+        this.$previewWrap.scrollTop = 0;
+        renderCard(
+            this.$previewCanvas,
+            previewCanvasWidth(template, layout, CARD_W),
+            this.settings.templateId,
+            this.data,
+            appearance,
+            { autoHeight: true, layout },
+        );
         this.updateTruncNote();
     }
 
@@ -5634,7 +5760,9 @@ class ExportPanel {
         const canvas = document.createElement('canvas');
         const appearance = this.appearanceFor(this.settings.templateId);
         const layout = this.layoutFor(data);
-        renderCard(canvas, CARD_W * EXPORT_PIXEL_RATIO, this.settings.templateId, data, appearance, {
+        const template = TEMPLATE_BY_ID[this.settings.templateId] || TEMPLATES[0];
+        const spec = exportSpecFor(template, layout);
+        renderCard(canvas, spec.pixelWidth, this.settings.templateId, data, appearance, {
             autoHeight: true,
             layout,
         });
@@ -5649,7 +5777,7 @@ class ExportPanel {
         button.disabled = true;
         button.textContent = '生成中…';
         try {
-            // 先让「生成中…」画出来，再开始 2160 宽的同步绘制，避免点击后像卡住
+            // 先让「生成中…」画出来，再开始同步绘制，避免点击后像卡住
             await new Promise(resolve => requestAnimationFrame(() => resolve()));
             const blob = await this.makeBlob(data);
             downloadBlob(blob, buildFileName(data));
@@ -5810,6 +5938,7 @@ globalThis.STArchiveExport = Object.freeze({
     CARD_W,
     CARD_H_MIN,
     CARD_H_MAX,
+    CARD_LONG_H_MAX,
     TEMPLATES,
     FONT_STYLES,
     SIZE_STEPS,
